@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Troubleshoot
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -87,6 +88,7 @@ fun SettingsHubScreen(
     onOpenCommands: () -> Unit,
     onOpenPermissions: () -> Unit,
     onOpenVoiceCenter: () -> Unit = {},
+    onOpenVoiceDiagnostics: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -129,6 +131,13 @@ fun SettingsHubScreen(
                         onClick = onOpenVoiceCenter,
                         testTag = "settings_voice_center_row",
                     )
+                    SettingsNavRow(
+                        icon = Icons.Filled.Troubleshoot,
+                        label = "Voice Diagnostics",
+                        tint = UltronCyan,
+                        onClick = onOpenVoiceDiagnostics,
+                        testTag = "settings_voice_diagnostics_row",
+                    )
                     SettingsNavRow(Icons.Filled.History, "සංවාද ඉතිහාසය", UltronCyan, onOpenHistory)
                     SettingsNavRow(Icons.Filled.Psychology, "ULTRON මතකය (Memory)", UltronEmerald, onOpenMemory)
                     SettingsNavRow(Icons.Filled.Terminal, "Custom විධාන", UltronAmber, onOpenCommands)
@@ -158,7 +167,7 @@ fun SettingsHubScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(0, 1, 2).forEach { count ->
+                        listOf(0, 1, 2, 3).forEach { count ->
                             val selected = prefs.recognitionRetries == count
                             Surface(
                                 color = if (selected) UltronCyan.copy(alpha = 0.2f) else UltronSurfaceElevated,
@@ -408,7 +417,7 @@ fun SettingsHubScreen(
                 UltronCard {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Filled.Info, contentDescription = null, tint = UltronCrimson)
-                        Text("About ULTRON • v2.0 Upgrade", style = MaterialTheme.typography.titleMedium, color = UltronTextPrimary)
+                        Text("About ULTRON • v3.0 Voice Rebuild", style = MaterialTheme.typography.titleMedium, color = UltronTextPrimary)
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(

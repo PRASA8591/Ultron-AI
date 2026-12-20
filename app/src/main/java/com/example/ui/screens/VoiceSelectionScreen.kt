@@ -22,26 +22,34 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Troubleshoot
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,6 +60,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.core.AvailableVoiceInfo
 import com.example.core.UltronVoiceProfile
+import com.example.core.VoiceAvailabilityState
+import com.example.core.VoiceProviderMode
 import com.example.ui.UltronViewModel
 import com.example.ui.components.UltronCard
 import com.example.ui.components.UltronStatusPill
@@ -70,6 +80,7 @@ import com.example.ui.theme.UltronVoid
 fun VoiceSelectionScreen(
     viewModel: UltronViewModel,
     onBack: () -> Unit,
+    onOpenDiagnostics: () -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
 
@@ -77,10 +88,16 @@ fun VoiceSelectionScreen(
     val voiceStatus by viewModel.voiceEngineStatus.collectAsState()
     val availableVoices by viewModel.availableVoices.collectAsState()
     val activeVoiceLabel by viewModel.activeVoiceLabel.collectAsState()
+    val neuralAvailability by viewModel.neuralAvailability.collectAsState()
+    val previewPlayingProfile by viewModel.previewPlayingProfile.collectAsState()
+    val fallbackNotice by viewModel.usingFallbackNotice.collectAsState()
+    val activeProviderDetail by viewModel.activeProviderDetail.collectAsState()
+    val voiceFailureAlert by viewModel.voiceFailureAlert.collectAsState()
 
     var rate by remember(prefs.speechRate) { mutableFloatStateOf(prefs.speechRate) }
     var pitch by remember(prefs.speechPitch) { mutableFloatStateOf(prefs.speechPitch) }
     var volume by remember(prefs.speechVolume) { mutableFloatStateOf(prefs.speechVolume) }
+    var pronunciationInput by remember(prefs.preferredPronunciation) { mutableStateOf(prefs.preferredPronunciation) }
 
     val sinhalaVoices = remember(availableVoices) { availableVoices.filter { it.isSinhala } }
     val englishVoices = remember(availableVoices) { availableVoices.filter { it.isEnglish } }
@@ -107,7 +124,7 @@ fun VoiceSelectionScreen(
                     tint = UltronTextPrimary,
                 )
             }
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(4.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Voice Selection Center",
@@ -115,9 +132,19 @@ fun VoiceSelectionScreen(
                     color = UltronTextPrimary,
                 )
                 Text(
-                    text = "සක්‍රීය හඬ: $activeVoiceLabel",
+                    text = "ගෝලීය හඬ: $activeVoiceLabel",
                     style = MaterialTheme.typography.bodySmall,
                     color = UltronCrimson,
+                )
+            }
+            IconButton(
+                onClick = onOpenDiagnostics,
+                modifier = Modifier.testTag("voice_center_diagnostics_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Troubleshoot,
+                    contentDescription = "Voice Diagnostics",
+                    tint = UltronCyan,
                 )
             }
         }
@@ -126,13 +153,18 @@ fun VoiceSelectionScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Honest Device TTS Engine Status Banner
+            // Engine & Honest Fallback Status Banner
             item {
-                val ok = voiceStatus.sinhalaTtsSupported
+                val showWarn = voiceStatus.usingFemaleFallbackWarning || fallbackNotice != null || voiceFailureAlert != null || !voiceStatus.sinhalaTtsSupported
+                val statusColor = when {
+                    voiceFailureAlert != null -> UltronCrimson
+                    showWarn -> UltronAmber
+                    else -> UltronEmerald
+                }
                 Surface(
-                    color = if (ok) UltronEmerald.copy(alpha = 0.12f) else UltronAmber.copy(alpha = 0.12f),
+                    color = statusColor.copy(alpha = 0.12f),
                     shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, (if (ok) UltronEmerald else UltronAmber).copy(alpha = 0.45f)),
+                    border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
@@ -146,35 +178,90 @@ fun VoiceSelectionScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.RecordVoiceOver,
+                                    imageVector = if (showWarn) Icons.Filled.Warning else Icons.Filled.RecordVoiceOver,
                                     contentDescription = null,
-                                    tint = if (ok) UltronEmerald else UltronAmber,
+                                    tint = statusColor,
                                 )
                                 Text(
-                                    text = voiceStatus.ttsEngineName,
+                                    text = "Global Neural Voice Hub",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = UltronTextPrimary,
                                 )
                             }
                             UltronStatusPill(
-                                label = if (ok) "SI READY" else "FALLBACK",
-                                activeColor = if (ok) UltronEmerald else UltronAmber,
+                                label = "5 MALE VOICES",
+                                activeColor = UltronCrimson,
                             )
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
+                            text = "Active Provider: $activeProviderDetail",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = UltronCyan,
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
                             text = voiceStatus.statusNoteSi,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (ok) UltronEmerald else UltronAmber,
+                            color = UltronTextSecondary,
                         )
+                        val alertText = voiceFailureAlert ?: fallbackNotice
+                        if (!alertText.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = alertText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (voiceFailureAlert != null) UltronCrimson else UltronAmber,
+                            )
+                        }
                     }
                 }
             }
 
-            // Section Title: 4 Cinematic AI Voice Profiles
+            // Voice Provider Mode Selector
+            item {
+                UltronCard {
+                    Text(
+                        text = "Voice Provider Mode",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = UltronTextPrimary,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        VoiceProviderMode.entries.forEach { mode ->
+                            val selected = prefs.voiceProviderMode == mode
+                            Surface(
+                                color = if (selected) UltronCrimson.copy(alpha = 0.16f) else UltronSurfaceElevated,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, if (selected) UltronCrimson else UltronBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { viewModel.updateVoiceProviderMode(mode) }
+                                    .testTag("provider_mode_${mode.name.lowercase()}"),
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Text(
+                                        text = mode.labelSi,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (selected) UltronCrimson else UltronTextPrimary,
+                                    )
+                                    Text(
+                                        text = mode.descriptionSi,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = UltronTextMuted,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Section Title: 5 Distinct Masculine AI Voice Profiles
             item {
                 Text(
-                    text = "ULTRON හඬ පෞරුෂයන් (4 Profiles)",
+                    text = "පිරිමි AI හඬ පෞරුෂයන් (5 Distinct Voices)",
                     style = MaterialTheme.typography.titleMedium,
                     color = UltronTextPrimary,
                 )
@@ -182,14 +269,27 @@ fun VoiceSelectionScreen(
 
             items(UltronVoiceProfile.entries) { profile ->
                 val selected = prefs.voiceProfile == profile
+                val availability = neuralAvailability[profile] ?: VoiceAvailabilityState.UNTESTED
+                val isPlayingThis = previewPlayingProfile == profile
+                val isLoadingThis = availability == VoiceAvailabilityState.LOADING
+
                 val accent = when (profile) {
-                    UltronVoiceProfile.ORIGINAL -> UltronCrimson
-                    UltronVoiceProfile.COMMANDER -> UltronAmber
-                    UltronVoiceProfile.ASSISTANT -> UltronEmerald
-                    UltronVoiceProfile.NEURAL -> UltronCyan
+                    UltronVoiceProfile.JARVIS -> UltronAmber
+                    UltronVoiceProfile.ULTRON_ORIGINAL -> UltronCrimson
+                    UltronVoiceProfile.ULTRON_COMMANDER -> Color(0xFFFF6B35)
+                    UltronVoiceProfile.ULTRON_NEURAL -> UltronCyan
+                    UltronVoiceProfile.ULTRON_NATURAL -> UltronEmerald
                 }
+                val badgeColor = when (availability) {
+                    VoiceAvailabilityState.VERIFIED -> UltronEmerald
+                    VoiceAvailabilityState.LOADING -> UltronCyan
+                    VoiceAvailabilityState.FALLBACK_ONLY -> UltronAmber
+                    VoiceAvailabilityState.UNAVAILABLE -> UltronCrimson
+                    VoiceAvailabilityState.UNTESTED -> UltronTextMuted
+                }
+
                 Surface(
-                    color = if (selected) accent.copy(alpha = 0.14f) else UltronSurfaceElevated,
+                    color = if (selected) accent.copy(alpha = 0.13f) else UltronSurfaceElevated,
                     shape = RoundedCornerShape(18.dp),
                     border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) accent else UltronBorder),
                     modifier = Modifier
@@ -211,7 +311,7 @@ fun VoiceSelectionScreen(
                             ) {
                                 Icon(
                                     imageVector = if (selected) Icons.Filled.CheckCircle else Icons.Filled.GraphicEq,
-                                    contentDescription = null,
+                                    contentDescription = if (selected) "Selected" else "Voice Profile",
                                     tint = accent,
                                 )
                                 Column {
@@ -227,24 +327,13 @@ fun VoiceSelectionScreen(
                                     )
                                 }
                             }
-                            OutlinedButton(
-                                onClick = { viewModel.previewVoiceProfile(profile) },
-                                border = BorderStroke(1.dp, accent.copy(alpha = 0.6f)),
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("preview_voice_${profile.name.lowercase()}"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.PlayArrow,
-                                    contentDescription = "Preview",
-                                    tint = accent,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("අසන්න", color = accent)
-                            }
+                            UltronStatusPill(
+                                label = availability.labelSi,
+                                activeColor = badgeColor,
+                            )
                         }
-                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = profile.descriptionSi,
                             style = MaterialTheme.typography.bodySmall,
@@ -252,15 +341,91 @@ fun VoiceSelectionScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Speed ${"%.2f".format(profile.rateMultiplier)}x • Pitch ${"%.2f".format(profile.pitchMultiplier)}x • Vol ${(profile.volumeMultiplier * 100).toInt()}%",
+                            text = "Personality: ${profile.personalitySi}\n" +
+                                "Voice ID: ${profile.geminiVoiceName} • Gender: ${profile.genderLabel}\n" +
+                                "Provider: ${profile.providerLabel}\n" +
+                                "Languages: ${profile.supportedLanguagesLabel}",
                             style = MaterialTheme.typography.labelSmall,
                             color = UltronTextMuted,
                         )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (isPlayingThis || isLoadingThis) {
+                                Button(
+                                    onClick = { viewModel.stopPreviewPlayback() },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = UltronCrimson.copy(alpha = 0.25f),
+                                        contentColor = UltronCrimson,
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("stop_preview_${profile.name.lowercase()}"),
+                                ) {
+                                    if (isLoadingThis) {
+                                        CircularProgressIndicator(
+                                            color = accent,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("ජනනය වේ...", color = accent)
+                                    } else {
+                                        Icon(Icons.Filled.Stop, contentDescription = "Stop", modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("නවත්වන්න")
+                                    }
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { viewModel.previewVoiceProfile(profile, "si-LK") },
+                                    border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("preview_si_${profile.name.lowercase()}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PlayArrow,
+                                        contentDescription = "Sinhala Preview",
+                                        tint = accent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("සිංහල", color = accent)
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.previewVoiceProfile(profile, profile.englishLocale) },
+                                    border = BorderStroke(1.dp, UltronCyan.copy(alpha = 0.65f)),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("preview_en_${profile.name.lowercase()}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PlayArrow,
+                                        contentDescription = "English Preview",
+                                        tint = UltronCyan,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("English", color = UltronCyan)
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            // Fine-Tune Controls
+            // Advanced Voice Controls
             item {
                 UltronCard {
                     Row(
@@ -269,7 +434,7 @@ fun VoiceSelectionScreen(
                     ) {
                         Icon(Icons.Filled.Tune, contentDescription = null, tint = UltronCyan)
                         Text(
-                            text = "හඬ සියුම් පාලනය (Fine Tuning)",
+                            text = "හඬ සියුම් පාලනය සහ සැකසුම්",
                             style = MaterialTheme.typography.titleMedium,
                             color = UltronTextPrimary,
                         )
@@ -290,7 +455,7 @@ fun VoiceSelectionScreen(
                         value = pitch,
                         onValueChange = { pitch = it },
                         onValueChangeFinished = { viewModel.updateSpeechParams(rate, pitch, volume) },
-                        valueRange = 0.6f..1.6f,
+                        valueRange = 0.6f..1.5f,
                         colors = SliderDefaults.colors(thumbColor = UltronCyan, activeTrackColor = UltronCyan),
                     )
 
@@ -303,28 +468,95 @@ fun VoiceSelectionScreen(
                         colors = SliderDefaults.colors(thumbColor = UltronEmerald, activeTrackColor = UltronEmerald),
                     )
 
+                    Spacer(modifier = Modifier.height(8.dp))
+                    VoiceSettingToggle(
+                        title = "හඬ පිළිතුරු සක්‍රීයයි (Voice Responses)",
+                        subtitle = "අක්‍රීය කළ විට ULTRON නිශ්ශබ්දව පිළිතුරු පෙන්වයි",
+                        checked = prefs.voiceResponsesEnabled,
+                        onCheckedChange = { viewModel.updateVoiceAdvancedSettings(voiceResponsesEnabled = it) },
+                    )
+                    VoiceSettingToggle(
+                        title = "නව විධානයකින් කතාව නවත්වන්න (Interrupt)",
+                        subtitle = "අලුත් පිළිතුරක් ආ විට පෙර කතාව වහාම නතර කරයි",
+                        checked = prefs.interruptSpeechEnabled,
+                        onCheckedChange = { viewModel.updateVoiceAdvancedSettings(interruptSpeechEnabled = it) },
+                    )
+                    VoiceSettingToggle(
+                        title = "Wake-Word ශබ්ද සංඥාව (Activation Chime)",
+                        subtitle = "'Hey ULTRON' ඇසුණු විට කෙටි නාදයක් නිකුත් කරයි",
+                        checked = prefs.wakeWordSoundEnabled,
+                        onCheckedChange = { viewModel.updateVoiceAdvancedSettings(wakeWordSoundEnabled = it) },
+                    )
+                    VoiceSettingToggle(
+                        title = "ස්වයංක්‍රීය භාෂා හඳුනාගැනීම (Auto si-LK ↔ en)",
+                        subtitle = "හඬ හඳුනා නොගත් විට වෙනත් භාෂාවකින් නැවත උත්සාහ කරයි",
+                        checked = prefs.autoLanguageDetect,
+                        onCheckedChange = { viewModel.updateVoiceAdvancedSettings(autoLanguageDetect = it) },
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text("English උච්චාරණ ප්‍රදේශය:", style = MaterialTheme.typography.bodySmall, color = UltronTextSecondary)
                     Spacer(modifier = Modifier.height(6.dp))
-                    Button(
-                        onClick = { viewModel.previewVoiceProfile(prefs.voiceProfile) },
-                        colors = ButtonDefaults.buttonColors(containerColor = UltronCrimson, contentColor = Color.White),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("test_selected_voice_button"),
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("තෝරාගත් හඬ පරීක්ෂා කරන්න")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("en-GB" to "British (en-GB)", "en-US" to "US (en-US)").forEach { (tag, label) ->
+                            VoiceChip(
+                                label = label,
+                                selected = prefs.englishLocaleTag == tag,
+                                accent = UltronCyan,
+                                onClick = { viewModel.updateVoiceAdvancedSettings(englishLocaleTag = tag) },
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = pronunciationInput,
+                        onValueChange = { pronunciationInput = it },
+                        label = { Text("Preferred Pronunciation (ULTRON)") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = UltronCrimson,
+                            unfocusedBorderColor = UltronBorder,
+                            focusedTextColor = UltronTextPrimary,
+                            unfocusedTextColor = UltronTextPrimary,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { viewModel.updateVoiceAdvancedSettings(preferredPronunciation = pronunciationInput) },
+                            colors = ButtonDefaults.buttonColors(containerColor = UltronCrimson, contentColor = Color.White),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("save_pronunciation_button"),
+                        ) {
+                            Text("සුරකින්න")
+                        }
+                        OutlinedButton(
+                            onClick = onOpenDiagnostics,
+                            border = BorderStroke(1.dp, UltronCyan.copy(alpha = 0.7f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("open_diagnostics_button"),
+                        ) {
+                            Icon(Icons.Filled.Troubleshoot, contentDescription = null, tint = UltronCyan, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Diagnostics", color = UltronCyan)
+                        }
                     }
                 }
             }
 
-            // Per-language Device TTS Voice Overrides
+            // Per-language Offline Device TTS Voice Overrides
             if (sinhalaVoices.isNotEmpty()) {
                 item {
                     VoiceLanguageSelectorCard(
-                        title = "සිංහල Device TTS හඬ",
+                        title = "Offline සිංහල Device TTS Fallback හඬ",
                         selectedName = prefs.sinhalaVoiceName,
                         voices = sinhalaVoices,
                         accent = UltronCrimson,
@@ -336,15 +568,45 @@ fun VoiceSelectionScreen(
             if (englishVoices.isNotEmpty()) {
                 item {
                     VoiceLanguageSelectorCard(
-                        title = "English Device TTS හඬ",
+                        title = "Offline English Device TTS Fallback හඬ",
                         selectedName = prefs.englishVoiceName,
-                        voices = englishVoices.take(10),
+                        voices = englishVoices.take(12),
                         accent = UltronCyan,
                         onSelect = { name -> viewModel.updateVoiceSelection(englishVoiceName = name) },
                     )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun VoiceSettingToggle(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 10.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = UltronTextPrimary)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = UltronTextMuted)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = UltronCrimson),
+        )
     }
 }
 
@@ -366,7 +628,7 @@ private fun VoiceLanguageSelectorCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             VoiceChip(
-                label = "Auto (Best)",
+                label = "Auto (Best Male)",
                 selected = selectedName.isBlank(),
                 accent = accent,
                 onClick = { onSelect("") },

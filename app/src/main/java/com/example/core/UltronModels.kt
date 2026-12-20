@@ -14,6 +14,7 @@ enum class OrbState {
     THINKING,
     SPEAKING,
     EXECUTING,
+    RECOVERING,
     ERROR,
 }
 
@@ -29,61 +30,154 @@ enum class ResponseStyle(val labelSi: String, val promptHint: String) {
     FORMAL("ගෞරවනීය", "Use polite, formal, respectful Sinhala phrasing."),
 }
 
+enum class VoiceProviderMode(val labelSi: String, val descriptionSi: String) {
+    AUTO_NEURAL_FIRST(
+        "Neural AI + Offline Fallback",
+        "Gemini Neural පිරිමි හඬ පළමුව භාවිතා කරයි; Offline විට පමණක් උපාංග TTS භාවිතා කරයි."
+    ),
+    CLOUD_NEURAL_ONLY(
+        "Gemini Neural Only",
+        "සැමවිටම ඉහළ ගුණාත්මක Gemini Neural පිරිමි හඬ පමණක් භාවිතා කරයි."
+    ),
+    DEVICE_TTS_ONLY(
+        "Device TTS Only (Offline)",
+        "අන්තර්ජාලය නොමැතිව උපාංගයේ ඇති පිරිමි TTS හඬ භාවිතා කරයි."
+    ),
+}
+
+enum class VoiceAvailabilityState(val labelSi: String) {
+    UNTESTED("පරීක්ෂා කළ යුතුයි"),
+    LOADING("ශ්‍රව්‍යය ජනනය වෙමින්..."),
+    VERIFIED("තහවුරුයි (Neural)"),
+    FALLBACK_ONLY("උපාංග Fallback පමණි"),
+    UNAVAILABLE("ලබාගත නොහැක"),
+}
+
+/**
+ * Five genuinely distinct masculine AI voice profiles mapped to separate
+ * prebuilt Gemini Neural TTS male voices (Charon, Orus, Algenib, Fenrir, Puck).
+ */
 enum class UltronVoiceProfile(
+    val id: String,
     val title: String,
     val titleSi: String,
+    val personalitySi: String,
     val descriptionSi: String,
+    val genderLabel: String,
+    val geminiVoiceName: String,
+    val englishLocale: String,
+    val supportedLanguagesLabel: String,
+    val providerLabel: String,
+    val stylePrompt: String,
     val rateMultiplier: Float,
     val pitchMultiplier: Float,
     val volumeMultiplier: Float,
-    val preferMale: Boolean,
     val preferNetwork: Boolean,
     val preferSynthetic: Boolean,
 ) {
-    ORIGINAL(
+    JARVIS(
+        id = "jarvis",
+        title = "JARVIS",
+        titleSi = "සිනමාත්මක බුද්ධිමත් හඬ",
+        personalitySi = "Calm • Sophisticated • British-inspired",
+        descriptionSi = "ගැඹුරු, සන්සුන්, බුද්ධිමත් හා සුමට බ්‍රිතාන්‍ය ශෛලියේ සිනමාත්මක AI පිරිමි හඬ.",
+        genderLabel = "Male (පිරිමි)",
+        geminiVoiceName = "Charon",
+        englishLocale = "en-GB",
+        supportedLanguagesLabel = "සිංහල (si-LK), English (en-GB)",
+        providerLabel = "Gemini Neural (Charon)",
+        stylePrompt = "Speak in a calm, refined, intelligent, polite, sophisticated British-accented gentleman AI tone.",
+        rateMultiplier = 0.96f,
+        pitchMultiplier = 0.84f,
+        volumeMultiplier = 1.0f,
+        preferNetwork = true,
+        preferSynthetic = false,
+    ),
+    ULTRON_ORIGINAL(
+        id = "ultron_original",
         title = "ULTRON ORIGINAL",
-        titleSi = "ගැඹුරු AI හඬ",
-        descriptionSi = "ශාන්ත, බලවත්, බුද්ධිමත් හා සිනමාත්මක පිරිමි AI හඬ.",
+        titleSi = "ප්‍රධාන ගැඹුරු AI හඬ",
+        personalitySi = "Deep • Authoritative • Futuristic",
+        descriptionSi = "ගැඹුරු, බලවත්, විශ්වාසයෙන් යුත් සිනමාත්මක අනාගතමය AI පිරිමි හඬ.",
+        genderLabel = "Male (පිරිමි)",
+        geminiVoiceName = "Orus",
+        englishLocale = "en-US",
+        supportedLanguagesLabel = "සිංහල (si-LK), English (en-US)",
+        providerLabel = "Gemini Neural (Orus)",
+        stylePrompt = "Speak in a deep, powerful, calm, authoritative, slightly metallic futuristic masculine AI voice.",
         rateMultiplier = 0.90f,
         pitchMultiplier = 0.72f,
         volumeMultiplier = 1.0f,
-        preferMale = true,
-        preferNetwork = true,
-        preferSynthetic = false,
-    ),
-    COMMANDER(
-        title = "ULTRON COMMANDER",
-        titleSi = "නායකත්ව හඬ",
-        descriptionSi = "විශ්වාසයෙන් යුත් පැහැදිලි, තදබල අණදෙන පිරිමි හඬ.",
-        rateMultiplier = 0.96f,
-        pitchMultiplier = 0.65f,
-        volumeMultiplier = 1.0f,
-        preferMale = true,
-        preferNetwork = true,
-        preferSynthetic = false,
-    ),
-    ASSISTANT(
-        title = "ULTRON ASSISTANT",
-        titleSi = "මිත්‍රශීලී සහායක",
-        descriptionSi = "ස්වාභාවික, සුමට හා සුහදශීලී එදිනෙදා සංවාද හඬ.",
-        rateMultiplier = 1.04f,
-        pitchMultiplier = 0.96f,
-        volumeMultiplier = 0.95f,
-        preferMale = true,
-        preferNetwork = false,
-        preferSynthetic = false,
-    ),
-    NEURAL(
-        title = "ULTRON NEURAL",
-        titleSi = "කෘත්‍රිම AI චරිතය",
-        descriptionSi = "අනාගතමය electronic-neural ශෛලියක් ඇති පැහැදිලි AI හඬ.",
-        rateMultiplier = 1.08f,
-        pitchMultiplier = 1.12f,
-        volumeMultiplier = 1.0f,
-        preferMale = false,
         preferNetwork = true,
         preferSynthetic = true,
     ),
+    ULTRON_COMMANDER(
+        id = "ultron_commander",
+        title = "ULTRON COMMANDER",
+        titleSi = "අණදෙන නායකත්ව හඬ",
+        personalitySi = "Strong • Gravelly • Command Center",
+        descriptionSi = "ශක්තිමත්, ගැඹුරු, තදබල හා වෘත්තීය පාලන මධ්‍යස්ථාන පිරිමි හඬ.",
+        genderLabel = "Male (පිරිමි)",
+        geminiVoiceName = "Algenib",
+        englishLocale = "en-US",
+        supportedLanguagesLabel = "සිංහල (si-LK), English (en-US)",
+        providerLabel = "Gemini Neural (Algenib)",
+        stylePrompt = "Speak with a strong, deep, disciplined, commanding military-grade AI assistant voice.",
+        rateMultiplier = 0.95f,
+        pitchMultiplier = 0.68f,
+        volumeMultiplier = 1.0f,
+        preferNetwork = true,
+        preferSynthetic = false,
+    ),
+    ULTRON_NEURAL(
+        id = "ultron_neural",
+        title = "ULTRON NEURAL",
+        titleSi = "ඩිජිටල් AI චරිතය",
+        personalitySi = "Synthetic • Crisp • Futuristic",
+        descriptionSi = "පැහැදිලි, තියුණු ඩිජිටල්-නියුරල් ස්වරූපයක් ඇති අනාගතමය පිරිමි AI හඬ.",
+        genderLabel = "Male (පිරිමි)",
+        geminiVoiceName = "Fenrir",
+        englishLocale = "en-US",
+        supportedLanguagesLabel = "සිංහල (si-LK), English (en-US)",
+        providerLabel = "Gemini Neural (Fenrir)",
+        stylePrompt = "Speak with a crisp, articulate, energetic, sleek digital masculine AI voice.",
+        rateMultiplier = 1.03f,
+        pitchMultiplier = 0.88f,
+        volumeMultiplier = 1.0f,
+        preferNetwork = true,
+        preferSynthetic = true,
+    ),
+    ULTRON_NATURAL(
+        id = "ultron_natural",
+        title = "ULTRON NATURAL",
+        titleSi = "ස්වාභාවික මිත්‍රශීලී හඬ",
+        personalitySi = "Friendly • Warm • Everyday",
+        descriptionSi = "එදිනෙදා සංවාද සඳහා සුමට, ස්වාභාවික හා සුහදශීලී පිරිමි හඬ.",
+        genderLabel = "Male (පිරිමි)",
+        geminiVoiceName = "Puck",
+        englishLocale = "en-US",
+        supportedLanguagesLabel = "සිංහල (si-LK), English (en-US)",
+        providerLabel = "Gemini Neural (Puck)",
+        stylePrompt = "Speak in a warm, friendly, natural, relaxed everyday masculine assistant voice.",
+        rateMultiplier = 1.02f,
+        pitchMultiplier = 0.95f,
+        volumeMultiplier = 0.98f,
+        preferNetwork = false,
+        preferSynthetic = false,
+    );
+
+    companion object {
+        fun fromStored(raw: String?): UltronVoiceProfile {
+            return when (raw?.trim()?.uppercase()) {
+                "JARVIS" -> JARVIS
+                "ULTRON_ORIGINAL", "ORIGINAL" -> ULTRON_ORIGINAL
+                "ULTRON_COMMANDER", "COMMANDER" -> ULTRON_COMMANDER
+                "ULTRON_NEURAL", "NEURAL" -> ULTRON_NEURAL
+                "ULTRON_NATURAL", "ASSISTANT", "NATURAL" -> ULTRON_NATURAL
+                else -> JARVIS
+            }
+        }
+    }
 }
 
 enum class TaskState(val labelSi: String) {
@@ -134,12 +228,14 @@ enum class ToolActionType(val labelSi: String, val sensitive: Boolean = false) {
     OPEN_CAMERA("කැමරාව විවෘත කිරීම"),
     TORCH_ON("ෆ්ලෑෂ්ලයිට් දැල්වීම"),
     TORCH_OFF("ෆ්ලෑෂ්ලයිට් නිවීම"),
+    TORCH_TOGGLE("ෆ්ලෑෂ්ලයිට් මාරු කිරීම"),
     VOLUME_UP("ශබ්දය වැඩි කිරීම"),
     VOLUME_DOWN("ශබ්දය අඩු කිරීම"),
     VOLUME_SET("ශබ්දය සැකසීම"),
     VOLUME_MUTE("ශබ්දය නිශ්ශබ්ද කිරීම"),
     BRIGHTNESS_SET("දීප්තිය සැකසීම"),
     BATTERY_INFO("බැටරි තොරතුරු"),
+    DEVICE_INFO("උපාංග තොරතුරු"),
     DATE_TIME("දිනය සහ වේලාව"),
     OPEN_SETTINGS("සැකසුම් විවෘත කිරීම"),
     OPEN_VOICE_SETTINGS("හඬ තේරීම් මධ්‍යස්ථානය"),
@@ -239,7 +335,69 @@ data class AvailableVoiceInfo(
     val isSinhala: Boolean,
     val isEnglish: Boolean,
     val quality: Int,
+    val looksMale: Boolean = false,
+    val looksFemale: Boolean = false,
 )
+
+data class VoiceDiagnosticsSnapshot(
+    val recognitionProvider: String = "Unknown",
+    val recognitionAvailable: Boolean = false,
+    val recognitionLanguage: String = "si-LK",
+    val micPermissionGranted: Boolean = false,
+    val micStatus: String = "IDLE",
+    val micOwner: String = "NONE",
+    val ttsEngine: String = "Initializing...",
+    val activeProviderMode: String = "",
+    val selectedVoiceTitle: String = "",
+    val selectedVoiceGender: String = "Male",
+    val selectedNeuralVoice: String = "",
+    val sinhalaNeuralAvailable: String = "Untested",
+    val sinhalaDeviceTtsAvailable: Boolean = false,
+    val englishDeviceTtsAvailable: Boolean = false,
+    val maleDeviceVoiceCount: Int = 0,
+    val femaleDeviceVoiceCount: Int = 0,
+    val lastRecognitionError: String = "None",
+    val lastRecognitionSuccess: String = "None",
+    val lastTtsError: String = "None",
+    val retryCount: Int = 0,
+    val networkOnline: Boolean = false,
+    val backgroundServiceRunning: Boolean = false,
+    val floatingOrbRunning: Boolean = false,
+    val audioFocusHeld: Boolean = false,
+    val activeProviderDetail: String = "Initializing",
+    val conversationState: String = "IDLE",
+    val lastRoute: String = "NONE",
+    val lastLocalExecMs: Long = 0L,
+    val lastAiFirstTokenMs: Long = 0L,
+    val lastAiTotalMs: Long = 0L,
+    val lastTtsSynthMs: Long = 0L,
+    val lastTtsStartMs: Long = 0L,
+    val aiTimeoutCount: Int = 0,
+) {
+    fun toFormattedReport(): String = buildString {
+        appendLine("=== ULTRON Voice Diagnostics Report ===")
+        appendLine("Conversation State: $conversationState")
+        appendLine("Recognition Provider: $recognitionProvider (Available=$recognitionAvailable)")
+        appendLine("Recognition Language: $recognitionLanguage")
+        appendLine("Microphone Permission: $micPermissionGranted | Status: $micStatus | Owner: $micOwner")
+        appendLine("Audio Focus Held: $audioFocusHeld")
+        appendLine("TTS Engine: $ttsEngine | Mode: $activeProviderMode")
+        appendLine("Active Voice Provider: $activeProviderDetail")
+        appendLine("Selected Voice: $selectedVoiceTitle ($selectedVoiceGender) | Neural=$selectedNeuralVoice")
+        appendLine("Sinhala Neural Status: $sinhalaNeuralAvailable")
+        appendLine("Sinhala Device TTS: $sinhalaDeviceTtsAvailable | English Device TTS: $englishDeviceTtsAvailable")
+        appendLine("Device Voices: Male=$maleDeviceVoiceCount, Female=$femaleDeviceVoiceCount")
+        appendLine("Last Recognition Error: $lastRecognitionError")
+        appendLine("Last Recognition Success: $lastRecognitionSuccess")
+        appendLine("Last TTS Error: $lastTtsError")
+        appendLine("Retry Count: $retryCount | AI Timeouts: $aiTimeoutCount")
+        appendLine("Last Route: $lastRoute | LocalExec=${lastLocalExecMs}ms")
+        appendLine("AI TTFT=${lastAiFirstTokenMs}ms | AI Total=${lastAiTotalMs}ms")
+        appendLine("TTS Synth=${lastTtsSynthMs}ms | TTS PlayStart=${lastTtsStartMs}ms")
+        appendLine("Network Online: $networkOnline")
+        appendLine("Background Service: $backgroundServiceRunning | Floating Orb: $floatingOrbRunning")
+    }
+}
 
 data class LocalPrefs(
     val wakeWordPhrase: String = "Hey ULTRON",
@@ -248,15 +406,21 @@ data class LocalPrefs(
     val offlineModeForced: Boolean = false,
     val lockScreenNotifyEnabled: Boolean = true,
     val autoStartOnBoot: Boolean = false,
-    val voiceProfile: UltronVoiceProfile = UltronVoiceProfile.ORIGINAL,
+    val voiceProfile: UltronVoiceProfile = UltronVoiceProfile.JARVIS,
+    val voiceProviderMode: VoiceProviderMode = VoiceProviderMode.AUTO_NEURAL_FIRST,
+    val voiceResponsesEnabled: Boolean = true,
+    val interruptSpeechEnabled: Boolean = true,
+    val wakeWordSoundEnabled: Boolean = true,
+    val preferredPronunciation: String = "ULTRON",
+    val englishLocaleTag: String = "en-GB",
     val speechRate: Float = 1.0f,
     val speechPitch: Float = 1.0f,
     val speechVolume: Float = 1.0f,
     val sinhalaVoiceName: String = "",
     val englishVoiceName: String = "",
     val autoLanguageDetect: Boolean = true,
-    val recognitionRetries: Int = 1,
-    val customVocabulary: String = "Arijit Singh, YouTube, WhatsApp, Chrome, Maps, Gmail, ULTRON",
+    val recognitionRetries: Int = 2,
+    val customVocabulary: String = "JARVIS, Arijit Singh, YouTube, WhatsApp, Chrome, Maps, Gmail, ULTRON",
     val preferredLanguage: PreferredLanguage = PreferredLanguage.SINHALA,
     val responseStyle: ResponseStyle = ResponseStyle.FRIENDLY,
     val memoryEnabled: Boolean = true,
@@ -337,7 +501,14 @@ object UltronRuntimeBus {
     val servicePaused = MutableStateFlow(false)
     val overlayRunning = MutableStateFlow(false)
     val micListening = MutableStateFlow(false)
+    val ttsSpeaking = MutableStateFlow(false)
+    val activeVoiceName = MutableStateFlow(UltronVoiceProfile.JARVIS.title)
+    val micSessionOwner = MutableStateFlow("NONE")
+    val lastRecognitionError = MutableStateFlow("None")
+    val lastRecognitionSuccess = MutableStateFlow("None")
+    val retryCount = MutableStateFlow(0)
     val overlayCommandTrigger = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val cancelTaskTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val openVoiceCenterTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val conversationStateLabel = MutableStateFlow("IDLE")
 }

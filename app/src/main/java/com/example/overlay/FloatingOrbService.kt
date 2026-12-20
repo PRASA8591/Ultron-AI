@@ -31,11 +31,13 @@ import com.example.MainActivity
 import com.example.R
 import com.example.core.OrbState
 import com.example.core.UltronRuntimeBus
+import com.example.voice.UltronVoiceSystem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.sin
@@ -47,6 +49,7 @@ class FloatingOrbService : Service() {
     private var panelView: LinearLayout? = null
     private var orbParams: WindowManager.LayoutParams? = null
     private var panelParams: WindowManager.LayoutParams? = null
+    private var voiceBadgeTextView: TextView? = null
     private var statusTextView: TextView? = null
     private var previewTextView: TextView? = null
     private var progressTextView: TextView? = null
@@ -91,14 +94,35 @@ class FloatingOrbService : Service() {
     }
 
     private fun observeRuntimeState() {
+        val voiceSystem = UltronVoiceSystem.get(this)
+
         scope.launch {
-            UltronRuntimeBus.orbState.collectLatest { state ->
-                orbView?.state = state
+            combine(
+                UltronRuntimeBus.orbState,
+                voiceSystem.recognition.isListening,
+                voiceSystem.recognition.isRecovering,
+                voiceSystem.globalVoice.isSpeaking,
+            ) { busState, cmdListening, recovering, speaking ->
+                when {
+                    recovering -> OrbState.RECOVERING
+                    speaking -> OrbState.SPEAKING
+                    cmdListening -> OrbState.LISTENING
+                    // Guard against stale LISTENING state when mic is actually idle
+                    busState == OrbState.LISTENING && !UltronRuntimeBus.micListening.value -> OrbState.IDLE
+                    else -> busState
+                }
+            }.collectLatest { realState ->
+                orbView?.state = realState
             }
         }
         scope.launch {
             UltronRuntimeBus.audioLevel.collectLatest { level ->
                 orbView?.audioLevel = level
+            }
+        }
+        scope.launch {
+            voiceSystem.globalVoice.activeVoiceLabel.collectLatest { label ->
+                voiceBadgeTextView?.text = "හඬ: $label"
             }
         }
         scope.launch {
@@ -199,6 +223,7 @@ class FloatingOrbService : Service() {
 
     private fun showPanel() {
         if (panelVisible) return
+        val voiceSystem = UltronVoiceSystem.get(this)
         val density = resources.displayMetrics.density
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -220,6 +245,11 @@ class FloatingOrbService : Service() {
             setPadding(pad, pad, pad, pad)
         }
 
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
         val title = TextView(this).apply {
             text = "ULTRON"
             setTextColor(Color.parseColor("#FFFF2A3A"))
@@ -227,6 +257,18 @@ class FloatingOrbService : Service() {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             letterSpacing = 0.2f
         }
+
+        val voiceBadge = TextView(this).apply {
+            text = "හඬ: ${voiceSystem.globalVoice.activeVoiceLabel.value}"
+            setTextColor(Color.parseColor("#FFFFB020"))
+            textSize = 11f
+            gravity = Gravity.END
+        }
+        voiceBadgeTextView = voiceBadge
+
+        headerRow.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        headerRow.addView(voiceBadge, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
         val status = TextView(this).apply {
             text = UltronRuntimeBus.lastStatusText.value
             setTextColor(Color.parseColor("#FFF0F0F5"))
@@ -269,6 +311,8 @@ class FloatingOrbService : Service() {
             }
             setOnClickListener {
                 hidePanel()
+                voiceSystem.audioSession.playActivationChime()
+                voiceSystem.globalVoice.speak("මම සූදානම්.")
                 UltronRuntimeBus.overlayCommandTrigger.tryEmit("LISTEN")
                 val open = Intent(this@FloatingOrbService, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -335,6 +379,23 @@ class FloatingOrbService : Service() {
             }
         }
 
+        val diagBtn = Button(this).apply {
+            text = "Diagnostics"
+            setTextColor(Color.parseColor("#FF00D4C8"))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#FF112428"))
+                cornerRadius = 12f * density
+            }
+            setOnClickListener {
+                hidePanel()
+                val open = Intent(this@FloatingOrbService, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra(EXTRA_OPEN_DIAGNOSTICS, true)
+                }
+                startActivity(open)
+            }
+        }
+
         val cancelBtn = Button(this).apply {
             text = "නවත්වන්න"
             setTextColor(Color.parseColor("#FFFFB020"))
@@ -350,14 +411,20 @@ class FloatingOrbService : Service() {
         cancelTaskBtn = cancelBtn
 
         secondaryRow.addView(voiceBtn, LinearLayout.LayoutParams(0, (48 * density).toInt(), 1f).apply { marginEnd = spacer })
-        secondaryRow.addView(cancelBtn, LinearLayout.LayoutParams(0, (48 * density).toInt(), 1f))
+        secondaryRow.addView(diagBtn, LinearLayout.LayoutParams(0, (48 * density).toInt(), 1f))
 
-        container.addView(title)
+        container.addView(headerRow)
         container.addView(status)
         container.addView(preview)
         container.addView(progress)
         container.addView(btnRow)
         container.addView(secondaryRow)
+        container.addView(
+            cancelBtn,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (48 * density).toInt()).apply {
+                topMargin = spacer
+            }
+        )
 
         val p = WindowManager.LayoutParams(
             (resources.displayMetrics.widthPixels * 0.88f).toInt(),
@@ -445,6 +512,7 @@ class FloatingOrbService : Service() {
         const val ACTION_STOP = "com.example.ultron.ORB_STOP"
         const val EXTRA_START_LISTENING = "extra_start_listening"
         const val EXTRA_OPEN_VOICE_CENTER = "extra_open_voice_center"
+        const val EXTRA_OPEN_DIAGNOSTICS = "extra_open_diagnostics"
 
         fun start(context: Context) {
             if (!Settings.canDrawOverlays(context)) return
@@ -483,21 +551,23 @@ private class FloatingOrbView(context: Context) : View(context) {
         val maxR = minOf(cx, cy) - 6f
         phase += when (state) {
             OrbState.EXECUTING -> 0.18f
+            OrbState.RECOVERING -> 0.16f
             OrbState.THINKING -> 0.14f
             OrbState.LISTENING -> 0.10f
-            OrbState.SPEAKING -> 0.12f
+            OrbState.SPEAKING -> 0.13f
             OrbState.ERROR -> 0.16f
             OrbState.IDLE -> 0.04f
         }
 
         val pulse = ((sin(phase.toDouble()) + 1.0) / 2.0).toFloat()
         val accentColor = when (state) {
-            OrbState.ERROR -> Color.parseColor("#FFFFB020")
-            OrbState.EXECUTING -> Color.parseColor("#FF00D4C8")
-            OrbState.LISTENING -> Color.parseColor("#FFFF3B4B")
-            OrbState.THINKING -> Color.parseColor("#FFFF5566")
-            OrbState.SPEAKING -> Color.parseColor("#FFFF2A3A")
-            OrbState.IDLE -> Color.parseColor("#FFD92332")
+            OrbState.IDLE -> Color.parseColor("#FFFFB020")       // Orange / Yellow
+            OrbState.ERROR -> Color.parseColor("#FFFF7A18")      // Warning Orange
+            OrbState.EXECUTING -> Color.parseColor("#FF00D4C8")  // Teal
+            OrbState.RECOVERING -> Color.parseColor("#FFFFC145") // Amber recovery sweep
+            OrbState.LISTENING -> Color.parseColor("#FFFF2A3A")  // Red animated waveform
+            OrbState.THINKING -> Color.parseColor("#FFFF4555")   // Rotating crimson/white
+            OrbState.SPEAKING -> Color.parseColor("#FFFF2A3A")   // Pulsing red
         }
 
         // Dark metallic backing
@@ -506,28 +576,37 @@ private class FloatingOrbView(context: Context) : View(context) {
 
         // Outer glow ring
         ringPaint.color = accentColor
-        ringPaint.alpha = (110 + (pulse * 120).toInt()).coerceIn(0, 255)
+        ringPaint.strokeWidth = 4f
+        ringPaint.alpha = (115 + (pulse * 125).toInt()).coerceIn(0, 255)
         val reactiveR = maxR * (0.86f + if (state == OrbState.LISTENING) audioLevel * 0.12f else pulse * 0.08f)
         canvas.drawCircle(cx, cy, reactiveR, ringPaint)
 
-        // Rotating arc for THINKING / active states
+        // Rotating arcs
         val arcR = maxR * 0.68f
         oval.set(cx - arcR, cy - arcR, cx + arcR, cy + arcR)
         ringPaint.strokeWidth = 5f
-        ringPaint.alpha = 230
-        val sweep = if (state == OrbState.THINKING) 110f else 75f
+        ringPaint.alpha = 235
+        if (state == OrbState.RECOVERING) {
+            ringPaint.color = Color.parseColor("#FF00D4C8")
+        } else if (state == OrbState.THINKING) {
+            ringPaint.color = Color.WHITE
+        }
+        val sweep = when (state) {
+            OrbState.THINKING, OrbState.RECOVERING -> 115f
+            else -> 75f
+        }
         val startAngle = (phase * 57f) % 360f
         canvas.drawArc(oval, startAngle, sweep, false, ringPaint)
         canvas.drawArc(oval, startAngle + 180f, sweep, false, ringPaint)
 
-        // Glowing crimson core
+        // Glowing core
         corePaint.color = accentColor
-        corePaint.alpha = (170 + (pulse * 85).toInt()).coerceIn(0, 255)
+        corePaint.alpha = (175 + (pulse * 80).toInt()).coerceIn(0, 255)
         val coreR = maxR * (0.34f + pulse * 0.08f)
         canvas.drawCircle(cx, cy, coreR, corePaint)
 
         // Bright center dot
-        corePaint.color = Color.parseColor("#FFFFD6D9")
+        corePaint.color = if (state == OrbState.IDLE) Color.parseColor("#FFFFE5A0") else Color.parseColor("#FFFFE5E7")
         corePaint.alpha = 235
         canvas.drawCircle(cx, cy, coreR * 0.38f, corePaint)
 

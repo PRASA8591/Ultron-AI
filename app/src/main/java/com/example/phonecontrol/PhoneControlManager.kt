@@ -3,11 +3,13 @@ package com.example.phonecontrol
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
+import android.os.Build
 import android.provider.Settings
 import com.example.core.VerificationStatus
 import java.net.URLEncoder
@@ -25,7 +27,29 @@ data class ActionExecutionResult(
 class PhoneControlManager(private val context: Context) {
 
     val appRegistry = AppActionRegistry(context)
+    @Volatile
     private var torchEnabledState = false
+    private var activeTorchCameraId: String? = null
+    private val torchCallback = object : CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+            if (activeTorchCameraId == null || cameraId == activeTorchCameraId) {
+                torchEnabledState = enabled
+            }
+        }
+        override fun onTorchModeUnavailable(cameraId: String) {
+            if (cameraId == activeTorchCameraId) {
+                torchEnabledState = false
+            }
+        }
+    }
+
+    init {
+        runCatching {
+            val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+            cm?.registerTorchCallback(torchCallback, null)
+        }
+    }
+
     private val appAliases = mapOf(
         "youtube" to "com.google.android.youtube",
         "යූටියුබ්" to "com.google.android.youtube",
@@ -51,6 +75,8 @@ class PhoneControlManager(private val context: Context) {
     )
 
     fun isTorchOn(): Boolean = torchEnabledState
+
+    fun toggleTorch(): ActionExecutionResult = setTorch(!torchEnabledState)
 
     fun openApp(rawTarget: String): ActionExecutionResult {
         val cleaned = rawTarget.trim().lowercase()
@@ -154,9 +180,9 @@ class PhoneControlManager(private val context: Context) {
 
     fun setTorch(enable: Boolean): ActionExecutionResult {
         val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-            ?: return ActionExecutionResult(false, "මෙම දුරකථනයේ Flashlight සේවාව ලබාගත නොහැක.")
+            ?: return ActionExecutionResult(false, "මෙම දුරකථනයේ Flashlight සේවාව ලබාගත නොහැක.", verification = VerificationStatus.TASK_FAILED)
         return try {
-            val cameraId = cm.cameraIdList.firstOrNull { id ->
+            val cameraId = activeTorchCameraId ?: cm.cameraIdList.firstOrNull { id ->
                 val chars = cm.getCameraCharacteristics(id)
                 val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
                 val facingBack = chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
@@ -165,15 +191,35 @@ class PhoneControlManager(private val context: Context) {
                 cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
             }
             if (cameraId == null) {
-                ActionExecutionResult(false, "මෙම උපාංගයේ Flashlight හෝ Camera Flash පහසුකම නොමැත.")
+                ActionExecutionResult(
+                    success = false,
+                    messageSi = "මෙම උපාංගයේ Flashlight හෝ Camera Flash පහසුකම නොමැත.",
+                    verification = VerificationStatus.TASK_FAILED,
+                )
             } else {
+                activeTorchCameraId = cameraId
                 cm.setTorchMode(cameraId, enable)
                 torchEnabledState = enable
                 val msg = if (enable) "ෆ්ලෑෂ්ලයිට් එක දැල්වුවා." else "ෆ්ලෑෂ්ලයිට් එක නිවා දැමුවා."
-                ActionExecutionResult(true, msg, msg)
+                ActionExecutionResult(
+                    success = true,
+                    messageSi = msg,
+                    summary = if (enable) "FLASHLIGHT_ON verified" else "FLASHLIGHT_OFF verified",
+                    verification = VerificationStatus.TASK_COMPLETED,
+                )
             }
+        } catch (e: CameraAccessException) {
+            val reasonSi = when (e.reason) {
+                CameraAccessException.CAMERA_IN_USE -> "කැමරාව වෙනත් App එකක් දැනට භාවිතා කරයි."
+                CameraAccessException.CAMERA_DISABLED -> "උපාංග ප්‍රතිපත්ති මඟින් කැමරාව අක්‍රීය කර ඇත."
+                CameraAccessException.MAX_CAMERAS_IN_USE -> "දැනට උපරිම කැමරා ප්‍රමාණයක් භාවිතයේ පවතී."
+                else -> "ෆ්ලෑෂ්ලයිට් පාලනය කිරීමට නොහැකි වුණා (${e.reason})."
+            }
+            ActionExecutionResult(false, reasonSi, verification = VerificationStatus.TASK_FAILED)
+        } catch (e: SecurityException) {
+            ActionExecutionResult(false, "ෆ්ලෑෂ්ලයිට් භාවිතයට කැමරා අවසරය අවශ්‍යයි.", verification = VerificationStatus.TASK_FAILED)
         } catch (e: Exception) {
-            ActionExecutionResult(false, "ෆ්ලෑෂ්ලයිට් පාලනය කිරීමට දැන් නොහැක. කැමරාව වෙනත් App එකක් භාවිතා කරනවා විය හැක.")
+            ActionExecutionResult(false, "ෆ්ලෑෂ්ලයිට් පාලනය කිරීමට දැන් නොහැක.", verification = VerificationStatus.TASK_FAILED)
         }
     }
 
@@ -274,6 +320,15 @@ class PhoneControlManager(private val context: Context) {
         val dateFmt = SimpleDateFormat("yyyy MMMM dd, EEEE", Locale.ENGLISH).format(now)
         val msg = "දැන් වේලාව $timeFmt. අද දිනය $dateFmt."
         return ActionExecutionResult(true, msg, "$timeFmt | $dateFmt")
+    }
+
+    fun getDeviceInfo(): ActionExecutionResult {
+        val model = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
+        val androidVer = "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})"
+        val vol = getCurrentVolumePercent()
+        val torch = if (torchEnabledState) "ON" else "OFF"
+        val msg = "උපාංගය: $model. පද්ධතිය: $androidVer. ශබ්දය: $vol%. Flashlight: $torch."
+        return ActionExecutionResult(true, msg, "$model • $androidVer", VerificationStatus.TASK_COMPLETED)
     }
 
     fun openSettings(category: String): ActionExecutionResult {

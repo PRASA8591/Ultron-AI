@@ -17,7 +17,9 @@ import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.core.OrbState
+import com.example.core.PreferredLanguage
 import com.example.core.UltronRuntimeBus
+import com.example.voice.UltronVoiceSystem
 import com.example.wakeword.WakeWordEngine
 
 class UltronForegroundService : Service() {
@@ -31,23 +33,45 @@ class UltronForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        val voiceSystem = UltronVoiceSystem.get(this)
+
         wakeWordEngine = WakeWordEngine(
             context = this,
+            audioSession = voiceSystem.audioSession,
             onWakeDetected = { trailing ->
+                val prefs = voiceSystem.globalVoice.prefs.value
+                if (prefs.wakeWordSoundEnabled) {
+                    voiceSystem.audioSession.playActivationChime()
+                }
                 UltronRuntimeBus.orbState.value = OrbState.LISTENING
-                UltronRuntimeBus.lastStatusText.value = "ඔබට සවන් දෙනවා..."
+                UltronRuntimeBus.lastStatusText.value = if (trailing.isBlank()) {
+                    "මම සූදානම්. විධානය කියන්න..."
+                } else {
+                    "විධානය ලැබුණා..."
+                }
+
+                // Speak confirmation in the globally selected male AI voice (e.g., JARVIS)
+                // only when Stage A heard the wake phrase alone without a trailing command.
+                if (trailing.isBlank()) {
+                    val readyMsg = when (prefs.preferredLanguage) {
+                        PreferredLanguage.ENGLISH -> "I'm ready."
+                        else -> "මම සූදානම්."
+                    }
+                    voiceSystem.globalVoice.speak(readyMsg)
+                }
+
                 UltronRuntimeBus.wakeWordDetected.tryEmit(trailing)
                 val openIntent = Intent(this, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                     putExtra(EXTRA_WAKE_TRIGGERED, true)
                     putExtra(EXTRA_WAKE_COMMAND, trailing)
                 }
-                startActivity(openIntent)
+                runCatching { startActivity(openIntent) }
             },
             onErrorSi = { msg ->
                 UltronRuntimeBus.lastStatusText.value = msg
                 updateNotification(msg)
-            }
+            },
         )
     }
 

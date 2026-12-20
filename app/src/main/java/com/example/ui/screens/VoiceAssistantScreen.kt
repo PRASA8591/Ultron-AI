@@ -97,6 +97,8 @@ fun VoiceAssistantScreen(
     val activeVoiceLabel by viewModel.activeVoiceLabel.collectAsState()
     val activeAppContext by viewModel.activeAppContext.collectAsState()
     val confidenceNote by viewModel.lastConfidenceNote.collectAsState()
+    val fallbackNotice by viewModel.usingFallbackNotice.collectAsState()
+    val isRecovering by viewModel.isRecovering.collectAsState()
 
     var inputText by remember { mutableStateOf("") }
 
@@ -136,12 +138,15 @@ fun VoiceAssistantScreen(
                         OrbState.LISTENING -> "LISTENING • සවන් දෙනවා"
                         OrbState.THINKING -> "THINKING • සිතමින්"
                         OrbState.EXECUTING -> "EXECUTING • ක්‍රියාත්මකයි"
+                        OrbState.RECOVERING -> "RECOVERING • නැවත සම්බන්ධ වෙමින්"
                         OrbState.SPEAKING -> "SPEAKING • කතා කරමින්"
                         OrbState.ERROR -> "ATTENTION"
                     },
                     activeColor = when (orbState) {
-                        OrbState.ERROR -> UltronAmber
+                        OrbState.IDLE -> UltronAmber
+                        OrbState.ERROR -> Color(0xFFFF7A18)
                         OrbState.EXECUTING -> UltronCyan
+                        OrbState.RECOVERING -> Color(0xFFFFC145)
                         else -> UltronCrimson
                     },
                 )
@@ -217,6 +222,7 @@ fun VoiceAssistantScreen(
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = when {
+                    isRecovering -> "හඬ සේවාව නැවත සම්බන්ධ කරමින්... මොහොතක් රැඳෙන්න."
                     isListening && partialText.isNotBlank() -> "\"$partialText\""
                     isListening -> "දැන් සිංහලෙන් හෝ English වලින් කතා කරන්න..."
                     orbState == OrbState.EXECUTING -> "බහු-පියවර කාර්යය ක්‍රියාත්මක වෙමින්..."
@@ -225,6 +231,7 @@ fun VoiceAssistantScreen(
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = when {
+                    isRecovering -> UltronAmber
                     isListening -> UltronCrimson
                     orbState == OrbState.EXECUTING -> UltronCyan
                     else -> UltronTextSecondary
@@ -240,7 +247,8 @@ fun VoiceAssistantScreen(
                 )
             }
 
-            if (!voiceStatus.sinhalaTtsSupported && voiceStatus.statusNoteSi.isNotBlank()) {
+            val noticeText = fallbackNotice ?: if (!voiceStatus.sinhalaTtsSupported) voiceStatus.statusNoteSi else null
+            if (!noticeText.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Surface(
                     color = UltronAmber.copy(alpha = 0.12f),
@@ -249,7 +257,7 @@ fun VoiceAssistantScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = voiceStatus.statusNoteSi,
+                        text = noticeText,
                         style = MaterialTheme.typography.bodySmall,
                         color = UltronAmber,
                         modifier = Modifier.padding(10.dp),

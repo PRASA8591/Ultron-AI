@@ -13,6 +13,7 @@ import com.example.core.LocalPrefs
 import com.example.core.PreferredLanguage
 import com.example.core.ResponseStyle
 import com.example.core.UltronVoiceProfile
+import com.example.core.VoiceProviderMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -30,6 +31,12 @@ class UltronPreferencesDataStore(private val context: Context) {
         val LOCK_SCREEN_NOTIFY = booleanPreferencesKey("lock_screen_notify")
         val AUTO_START_BOOT = booleanPreferencesKey("auto_start_boot")
         val VOICE_PROFILE = stringPreferencesKey("voice_profile")
+        val VOICE_PROVIDER_MODE = stringPreferencesKey("voice_provider_mode")
+        val VOICE_RESPONSES_ENABLED = booleanPreferencesKey("voice_responses_enabled")
+        val INTERRUPT_SPEECH_ENABLED = booleanPreferencesKey("interrupt_speech_enabled")
+        val WAKE_WORD_SOUND_ENABLED = booleanPreferencesKey("wake_word_sound_enabled")
+        val PREFERRED_PRONUNCIATION = stringPreferencesKey("preferred_pronunciation")
+        val ENGLISH_LOCALE_TAG = stringPreferencesKey("english_locale_tag")
         val SPEECH_RATE = floatPreferencesKey("speech_rate")
         val SPEECH_PITCH = floatPreferencesKey("speech_pitch")
         val SPEECH_VOLUME = floatPreferencesKey("speech_volume")
@@ -49,6 +56,7 @@ class UltronPreferencesDataStore(private val context: Context) {
         val langRaw = p[Keys.PREFERRED_LANGUAGE]
         val styleRaw = p[Keys.RESPONSE_STYLE]
         val voiceProfileRaw = p[Keys.VOICE_PROFILE]
+        val providerRaw = p[Keys.VOICE_PROVIDER_MODE]
         return LocalPrefs(
             wakeWordPhrase = p[Keys.WAKE_PHRASE] ?: "Hey ULTRON",
             backgroundWakeEnabled = p[Keys.BACKGROUND_WAKE] ?: false,
@@ -56,17 +64,23 @@ class UltronPreferencesDataStore(private val context: Context) {
             offlineModeForced = p[Keys.OFFLINE_FORCED] ?: false,
             lockScreenNotifyEnabled = p[Keys.LOCK_SCREEN_NOTIFY] ?: true,
             autoStartOnBoot = p[Keys.AUTO_START_BOOT] ?: false,
-            voiceProfile = UltronVoiceProfile.entries.firstOrNull { it.name == voiceProfileRaw }
-                ?: UltronVoiceProfile.ORIGINAL,
+            voiceProfile = UltronVoiceProfile.fromStored(voiceProfileRaw),
+            voiceProviderMode = VoiceProviderMode.entries.firstOrNull { it.name == providerRaw }
+                ?: VoiceProviderMode.AUTO_NEURAL_FIRST,
+            voiceResponsesEnabled = p[Keys.VOICE_RESPONSES_ENABLED] ?: true,
+            interruptSpeechEnabled = p[Keys.INTERRUPT_SPEECH_ENABLED] ?: true,
+            wakeWordSoundEnabled = p[Keys.WAKE_WORD_SOUND_ENABLED] ?: true,
+            preferredPronunciation = p[Keys.PREFERRED_PRONUNCIATION] ?: "ULTRON",
+            englishLocaleTag = p[Keys.ENGLISH_LOCALE_TAG] ?: "en-GB",
             speechRate = (p[Keys.SPEECH_RATE] ?: 1.0f).coerceIn(0.6f, 1.8f),
             speechPitch = (p[Keys.SPEECH_PITCH] ?: 1.0f).coerceIn(0.5f, 1.6f),
             speechVolume = (p[Keys.SPEECH_VOLUME] ?: 1.0f).coerceIn(0.2f, 1.0f),
             sinhalaVoiceName = p[Keys.SINHALA_VOICE_NAME] ?: "",
             englishVoiceName = p[Keys.ENGLISH_VOICE_NAME] ?: "",
             autoLanguageDetect = p[Keys.AUTO_LANGUAGE_DETECT] ?: true,
-            recognitionRetries = (p[Keys.RECOGNITION_RETRIES] ?: 1).coerceIn(0, 3),
+            recognitionRetries = (p[Keys.RECOGNITION_RETRIES] ?: 2).coerceIn(0, 3),
             customVocabulary = p[Keys.CUSTOM_VOCABULARY]
-                ?: "Arijit Singh, YouTube, WhatsApp, Chrome, Maps, Gmail, ULTRON",
+                ?: "JARVIS, Arijit Singh, YouTube, WhatsApp, Chrome, Maps, Gmail, ULTRON",
             preferredLanguage = PreferredLanguage.entries.firstOrNull { it.name == langRaw }
                 ?: PreferredLanguage.SINHALA,
             responseStyle = ResponseStyle.entries.firstOrNull { it.name == styleRaw }
@@ -89,6 +103,12 @@ class UltronPreferencesDataStore(private val context: Context) {
             p[Keys.LOCK_SCREEN_NOTIFY] = next.lockScreenNotifyEnabled
             p[Keys.AUTO_START_BOOT] = next.autoStartOnBoot
             p[Keys.VOICE_PROFILE] = next.voiceProfile.name
+            p[Keys.VOICE_PROVIDER_MODE] = next.voiceProviderMode.name
+            p[Keys.VOICE_RESPONSES_ENABLED] = next.voiceResponsesEnabled
+            p[Keys.INTERRUPT_SPEECH_ENABLED] = next.interruptSpeechEnabled
+            p[Keys.WAKE_WORD_SOUND_ENABLED] = next.wakeWordSoundEnabled
+            p[Keys.PREFERRED_PRONUNCIATION] = next.preferredPronunciation.ifBlank { "ULTRON" }.take(40)
+            p[Keys.ENGLISH_LOCALE_TAG] = next.englishLocaleTag.ifBlank { "en-GB" }
             p[Keys.SPEECH_RATE] = next.speechRate.coerceIn(0.6f, 1.8f)
             p[Keys.SPEECH_PITCH] = next.speechPitch.coerceIn(0.5f, 1.6f)
             p[Keys.SPEECH_VOLUME] = next.speechVolume.coerceIn(0.2f, 1.0f)

@@ -47,14 +47,34 @@ class UltronUpgradeTest {
     }
 
     @Test
-    fun lowConfidenceSensitiveCommandRequestsClarification() {
-        val candidate = normalizer.normalize(
+    fun lowConfidenceValidCommandIsAcceptedWithoutFalseRejection() {
+        val valid = normalizer.normalize(
             rawMatches = listOf("අම්මට call කරන්න"),
             confidenceScores = floatArrayOf(0.50f),
             usedLocale = "si-LK",
         )
-        assertTrue(candidate.lowConfidenceWarning)
-        assertNotNull(candidate.clarificationSi)
+        assertFalse(valid.lowConfidenceWarning)
+    }
+
+    @Test
+    fun missingConfidenceScoreDoesNotRejectClearCommand() {
+        val valid = normalizer.normalize(
+            rawMatches = listOf("flashlight එක ඔන් කරන්න"),
+            confidenceScores = floatArrayOf(0.0f),
+            usedLocale = "si-LK",
+        )
+        assertFalse(valid.lowConfidenceWarning)
+    }
+
+    @Test
+    fun veryLowConfidenceUnrecognizableNoiseRequestsClarification() {
+        val noisy = normalizer.normalize(
+            rawMatches = listOf("zzz hmm"),
+            confidenceScores = floatArrayOf(0.12f),
+            usedLocale = "si-LK",
+        )
+        assertTrue(noisy.lowConfidenceWarning)
+        assertNotNull(noisy.clarificationSi)
     }
 
     @Test
@@ -65,14 +85,23 @@ class UltronUpgradeTest {
     }
 
     @Test
-    fun offlineYouTubeMusicPlayProducesMultiStepPlan() {
+    fun offlineGenericYouTubeMusicRequestAsksWhichSong() {
         val cmd = offline.process("ULTRON, YouTube එකේ music play කරන්න.")
         assertNotNull(cmd)
-        assertEquals(ToolActionType.YOUTUBE_PLAY, cmd!!.actionType)
+        assertEquals("YOUTUBE_ASK_SONG", cmd!!.intent)
+        assertEquals(ToolActionType.CLARIFY, cmd.actionType)
+        assertTrue(cmd.needsClarification)
         assertEquals("youtube", cmd.contextApp)
-        assertTrue(cmd.actions.size >= 2)
-        assertEquals(ToolActionType.OPEN_APP, cmd.actions.first().type)
-        assertEquals(ToolActionType.YOUTUBE_PLAY, cmd.actions.last().type)
+    }
+
+    @Test
+    fun offlineSpecificYouTubeSongRequestPlaysDirectly() {
+        val cmd = offline.process("ULTRON, YouTube එකේ Tum Hi Ho play කරන්න.")
+        assertNotNull(cmd)
+        assertEquals("YOUTUBE_PLAY", cmd!!.intent)
+        assertEquals(ToolActionType.YOUTUBE_PLAY, cmd.actionType)
+        assertEquals("youtube", cmd.contextApp)
+        assertTrue(cmd.query.contains("Tum Hi Ho", ignoreCase = true))
     }
 
     @Test

@@ -13,6 +13,8 @@ import com.example.core.AvailableVoiceInfo
 import com.example.core.CompatibilityManager
 import com.example.core.ContactMatch
 import com.example.core.ConversationMessage
+import com.example.core.ConversationPhase
+import com.example.core.ConversationStateManager
 import com.example.core.CustomCommand
 import com.example.core.DeviceCompatibilityReport
 import com.example.core.LocalPrefs
@@ -20,6 +22,8 @@ import com.example.core.MemoryCategory
 import com.example.core.MessageRole
 import com.example.core.OrbState
 import com.example.core.PendingConfirmation
+import com.example.core.PendingConversationTask
+import com.example.core.PerformanceTracker
 import com.example.core.PreferredLanguage
 import com.example.core.ResponseStyle
 import com.example.core.TaskExecutionEngine
@@ -33,6 +37,10 @@ import com.example.core.UltronRuntimeBus
 import com.example.core.UltronToolCommand
 import com.example.core.UltronVoiceProfile
 import com.example.core.UserProfile
+import com.example.core.VerificationStatus
+import com.example.core.VoiceAvailabilityState
+import com.example.core.VoiceDiagnosticsSnapshot
+import com.example.core.VoiceProviderMode
 import com.example.firebase.UltronRepository
 import com.example.overlay.FloatingOrbService
 import com.example.permissions.PermissionManager
@@ -41,12 +49,13 @@ import com.example.phonecontrol.PhoneControlManager
 import com.example.phonecontrol.SupportedAppSpec
 import com.example.settings.UltronPreferencesDataStore
 import com.example.voice.SpeechNormalizer
+import com.example.voice.UltronVoiceSystem
 import com.example.voice.VoiceEngineStatus
-import com.example.voice.VoiceManager
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -69,18 +78,22 @@ class UltronViewModel(
     private val appContext: Context,
     private val userId: String,
     private val repository: UltronRepository,
-    private val prefsStore: UltronPreferencesDataStore,
+    private val voiceSystem: UltronVoiceSystem.VoiceBundle,
     private val aiEngine: UltronAiEngine,
     private val offlineProcessor: OfflineCommandProcessor,
     private val phoneControl: PhoneControlManager,
     private val communication: CommunicationManager,
     private val commandManager: UltronCommandManager,
-    private val voiceManager: VoiceManager,
     val permissionManager: PermissionManager,
     private val compatibilityManager: CompatibilityManager,
 ) : ViewModel() {
 
+    private val prefsStore: UltronPreferencesDataStore = voiceSystem.prefsStore
+    private val globalVoice = voiceSystem.globalVoice
+    private val recognition = voiceSystem.recognition
+    private val audioSession = voiceSystem.audioSession
     private val speechNormalizer = SpeechNormalizer()
+    private val conversationState = ConversationStateManager()
 
     private val taskEngine = TaskExecutionEngine(
         stepExecutor = { step -> commandManager.executePlannedStep(step) },
@@ -88,6 +101,10 @@ class UltronViewModel(
             UltronRuntimeBus.lastStatusText.value = progress
         },
     )
+
+    private var activeAiJob: Job? = null
+    private var lastSubmittedText: String = ""
+    private var lastSubmittedAtMs: Long = 0L
 
     val localPrefs: StateFlow<LocalPrefs> = prefsStore.prefsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), LocalPrefs())
@@ -143,13 +160,21 @@ class UltronViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiStreamState.Loading)
 
-    val voiceEngineStatus: StateFlow<VoiceEngineStatus> = voiceManager.engineStatus
-    val availableVoices: StateFlow<List<AvailableVoiceInfo>> = voiceManager.availableVoices
-    val activeVoiceLabel: StateFlow<String> = voiceManager.activeVoiceLabel
-    val isListening: StateFlow<Boolean> = voiceManager.isListening
-    val isSpeaking: StateFlow<Boolean> = voiceManager.isSpeaking
-    val partialTranscript: StateFlow<String> = voiceManager.partialText
-    val audioLevel: StateFlow<Float> = voiceManager.rmsLevel
+    val voiceEngineStatus: StateFlow<VoiceEngineStatus> = globalVoice.engineStatus
+    val availableVoices: StateFlow<List<AvailableVoiceInfo>> = globalVoice.availableVoices
+    val activeVoiceLabel: StateFlow<String> = globalVoice.activeVoiceLabel
+    val neuralAvailability: StateFlow<Map<UltronVoiceProfile, VoiceAvailabilityState>> =
+        globalVoice.neuralAvailability
+    val previewPlayingProfile: StateFlow<UltronVoiceProfile?> = globalVoice.previewPlayingProfile
+    val usingFallbackNotice: StateFlow<String?> = globalVoice.usingFallbackNotice
+    val activeProviderDetail: StateFlow<String> = globalVoice.activeProviderDetail
+    val voiceFailureAlert: StateFlow<String?> = globalVoice.voiceFailureAlert
+    val conversationPhase: StateFlow<ConversationPhase> = conversationState.phase
+    val isListening: StateFlow<Boolean> = recognition.isListening
+    val isRecovering: StateFlow<Boolean> = recognition.isRecovering
+    val isSpeaking: StateFlow<Boolean> = globalVoice.isSpeaking
+    val partialTranscript: StateFlow<String> = recognition.partialText
+    val audioLevel: StateFlow<Float> = recognition.rmsLevel
 
     val activeTask: StateFlow<TaskExecutionRecord?> = taskEngine.activeRecord
     val taskHistory: StateFlow<List<TaskExecutionRecord>> = taskEngine.history
@@ -208,32 +233,39 @@ class UltronViewModel(
             }
         }
         viewModelScope.launch {
-            localPrefs.collect { p ->
-                voiceManager.updateSettings(
-                    rate = p.speechRate,
-                    pitch = p.speechPitch,
-                    language = p.preferredLanguage,
-                    volume = p.speechVolume,
-                    profile = p.voiceProfile,
-                    siVoiceName = p.sinhalaVoiceName,
-                    enVoiceName = p.englishVoiceName,
-                    autoLang = p.autoLanguageDetect,
-                    retries = p.recognitionRetries,
-                    customVocab = p.customVocabulary,
-                )
+            globalVoice.isSpeaking.collect { speaking ->
+                if (speaking) {
+                    conversationState.transition(ConversationPhase.SPEAKING)
+                    setOrbState(OrbState.SPEAKING, "කතා කරමින් පවතී...")
+                } else if (_orbState.value == OrbState.SPEAKING) {
+                    val hasPending = conversationState.currentPendingTaskOrNull() != null
+                    conversationState.transition(
+                        if (hasPending) ConversationPhase.WAITING_FOR_USER else ConversationPhase.IDLE
+                    )
+                    setOrbState(OrbState.IDLE, if (hasPending) "ඔබගේ පිළිතුර බලාපොරොත්තුවෙන්..." else "සූදානම්")
+                }
             }
         }
         viewModelScope.launch {
-            voiceManager.isSpeaking.collect { speaking ->
-                if (speaking) {
-                    setOrbState(OrbState.SPEAKING, "කතා කරමින් පවතී...")
-                } else if (_orbState.value == OrbState.SPEAKING) {
+            globalVoice.voiceFailureAlert.collect { alert ->
+                if (!alert.isNullOrBlank()) {
+                    showBanner(alert, isError = true)
+                }
+            }
+        }
+        viewModelScope.launch {
+            recognition.isRecovering.collect { recovering ->
+                if (recovering) {
+                    conversationState.transition(ConversationPhase.RECOVERING)
+                    setOrbState(OrbState.RECOVERING, "හඬ සේවාව නැවත සම්බන්ධ කරමින්...")
+                } else if (_orbState.value == OrbState.RECOVERING && !recognition.isListening.value) {
+                    conversationState.transition(ConversationPhase.IDLE)
                     setOrbState(OrbState.IDLE, "සූදානම්")
                 }
             }
         }
         viewModelScope.launch {
-            voiceManager.rmsLevel.collect { lvl ->
+            recognition.rmsLevel.collect { lvl ->
                 UltronRuntimeBus.audioLevel.value = lvl
             }
         }
@@ -272,6 +304,8 @@ class UltronViewModel(
         _banner.value = AssistantBanner(msg, isError)
     }
 
+    fun buildDiagnostics(): VoiceDiagnosticsSnapshot = globalVoice.buildDiagnostics()
+
     fun startVoiceListening() {
         refreshPermissions()
         val hasMic = permissionManager.isGranted(android.Manifest.permission.RECORD_AUDIO)
@@ -280,10 +314,17 @@ class UltronViewModel(
             showBanner("හඬ විධාන සඳහා මයික්‍රොෆෝන අවසරය (Microphone) ලබා දෙන්න.", isError = true)
             return
         }
+        // Always stop TTS before acquiring the mic to avoid self-recognition
+        globalVoice.stopSpeaking()
+        if (localPrefs.value.wakeWordSoundEnabled) {
+            audioSession.playActivationChime()
+        }
         _lastConfidenceNote.value = ""
+        conversationState.transition(ConversationPhase.LISTENING)
         setOrbState(OrbState.LISTENING, "සවන් දෙනවා...")
-        voiceManager.startListening(
+        recognition.startListening(
             onCandidate = { candidate ->
+                conversationState.transition(ConversationPhase.TRANSCRIBING)
                 val confNote = if (candidate.confidence >= 0f) {
                     "හඳුනාගැනීමේ විශ්වාසය: ${(candidate.confidence * 100).toInt()}% (${candidate.usedLocale})"
                 } else {
@@ -294,14 +335,16 @@ class UltronViewModel(
                 if (candidate.lowConfidenceWarning && candidate.clarificationSi != null) {
                     _lastUserPrompt.value = candidate.normalizedText
                     setAssistantReplyText(candidate.clarificationSi)
+                    conversationState.transition(ConversationPhase.WAITING_FOR_USER)
                     setOrbState(OrbState.IDLE, "නැවත කියන්න")
-                    voiceManager.speak(candidate.clarificationSi)
+                    globalVoice.speak(candidate.clarificationSi)
                     showBanner(candidate.clarificationSi, isError = true)
                     return@startListening
                 }
                 submitCommand(candidate.normalizedText, autoSpeak = true)
             },
             onErrorSi = { err ->
+                conversationState.transition(ConversationPhase.ERROR)
                 setOrbState(OrbState.ERROR, err)
                 showBanner(err, isError = true)
             }
@@ -309,68 +352,117 @@ class UltronViewModel(
     }
 
     fun stopListeningOrSpeaking() {
-        voiceManager.stopListening()
-        voiceManager.stopSpeaking()
+        recognition.cancel()
+        globalVoice.stopSpeaking()
         if (_orbState.value == OrbState.EXECUTING) {
             cancelActiveTask()
         } else {
+            activeAiJob?.cancel()
+            activeAiJob = null
+            conversationState.transition(ConversationPhase.IDLE)
             setOrbState(OrbState.IDLE, "සූදානම්")
         }
     }
 
+    fun stopPreviewPlayback() {
+        globalVoice.stopSpeaking()
+    }
+
     fun cancelActiveTask() {
+        activeAiJob?.cancel()
+        activeAiJob = null
         taskEngine.requestCancel()
+        conversationState.clearPendingTask()
         _pendingConfirmation.value = null
         val msg = "හරි, දැනට ක්‍රියාත්මක වන කාර්යය නවත්තුවා."
         setAssistantReplyText(msg)
+        conversationState.transition(ConversationPhase.IDLE)
         setOrbState(OrbState.IDLE, "අවලංගු කළා")
-        voiceManager.speak(msg)
+        globalVoice.speak(msg)
         showBanner(msg)
     }
 
     fun speakText(text: String) {
-        voiceManager.speak(text)
+        globalVoice.speak(text)
     }
 
-    fun previewVoiceProfile(profile: UltronVoiceProfile) {
-        voiceManager.previewVoiceProfile(profile)
+    fun previewVoiceProfile(profile: UltronVoiceProfile, languageCode: String = "si-LK") {
+        globalVoice.previewVoiceProfile(profile, languageCode)
     }
 
     fun submitCommand(rawInput: String, autoSpeak: Boolean = true) {
         val text = rawInput.trim()
         if (text.isEmpty()) return
+
+        // Debounce duplicate identical submissions within 600ms
+        val now = System.currentTimeMillis()
+        if (text.equals(lastSubmittedText, ignoreCase = true) && now - lastSubmittedAtMs < 600L) {
+            return
+        }
+        lastSubmittedText = text
+        lastSubmittedAtMs = now
+
+        // Cancel any outdated in-flight AI request so ULTRON stays responsive
+        activeAiJob?.cancel()
+        activeAiJob = null
+
+        val lower = text.lowercase().trimEnd('.', '!', '?', ',')
+        val wakeNorm = localPrefs.value.wakeWordPhrase.trim().lowercase()
+
+        // Two-stage wake word guard: never send a lone wake phrase to Gemini
+        val isPureWakePhrase = lower == wakeNorm ||
+            lower == "hey ultron" ||
+            lower == "ok ultron" ||
+            lower == "ultron" ||
+            lower == "හේ අල්ට්‍රොන්" ||
+            lower == "අල්ට්‍රොන්"
+        if (isPureWakePhrase) {
+            conversationState.transition(ConversationPhase.WAKE_WORD_DETECTED)
+            val greeting = when (localPrefs.value.preferredLanguage) {
+                PreferredLanguage.ENGLISH -> "At your service. How may I assist you?"
+                else -> "මම සූදානම්. ඔබට මගෙන් මොනවද අවශ්‍ය?"
+            }
+            setAssistantReplyText(greeting)
+            setOrbState(OrbState.IDLE, "මම සූදානම්.")
+            if (autoSpeak) globalVoice.speak(greeting) else conversationState.transition(ConversationPhase.IDLE)
+            return
+        }
+
         _lastUserPrompt.value = text
         _pendingConfirmation.value = null
 
-        val lower = text.lowercase()
-
-        // Immediate cancel interception even before calling AI
+        // Immediate cancel interception (only if an active task/pending confirmation/follow-up exists)
         if (speechNormalizer.isCancelCommand(text) && !lower.contains("flash") && !lower.contains("torch") && !lower.contains("ෆ්ලෑෂ්")) {
-            if (taskEngine.activeRecord.value?.overallState == TaskState.RUNNING || _pendingConfirmation.value != null) {
+            val hasActive = taskEngine.activeRecord.value?.overallState == TaskState.RUNNING ||
+                conversationState.currentPendingTaskOrNull() != null
+            if (hasActive) {
                 cancelActiveTask()
                 return
             }
         }
 
-        // Immediate language switch ("ULTRON, සිංහලෙන් කතා කරන්න.")
+        // Immediate language switch
         if (lower.contains("සිංහලෙන් කතා") || lower.contains("speak sinhala") || lower.contains("switch to sinhala")) {
             updateLanguage(PreferredLanguage.SINHALA)
             val msg = "හරි, මම දැන් සිංහලෙන් කතා කරනවා."
             setAssistantReplyText(msg)
+            conversationState.transition(ConversationPhase.IDLE)
             setOrbState(OrbState.IDLE, "සිංහල සක්‍රීයයි")
-            if (autoSpeak) voiceManager.speak(msg)
+            if (autoSpeak) globalVoice.speak(msg)
             return
         }
         if (lower.contains("speak english") || lower.contains("english වලින් කතා") || lower.contains("switch to english")) {
             updateLanguage(PreferredLanguage.ENGLISH)
             val msg = "Alright, switching to English voice and responses."
             setAssistantReplyText(msg)
+            conversationState.transition(ConversationPhase.IDLE)
             setOrbState(OrbState.IDLE, "English active")
-            if (autoSpeak) voiceManager.speak(msg)
+            if (autoSpeak) globalVoice.speak(msg)
             return
         }
 
-        setOrbState(OrbState.THINKING, "සිතමින් පවතී...")
+        conversationState.transition(ConversationPhase.UNDERSTANDING)
+        setOrbState(OrbState.THINKING, "තේරුම් ගනිමින්...")
 
         val currentPrefs = localPrefs.value
         val activeMemories = if (currentPrefs.memoryEnabled) {
@@ -378,39 +470,66 @@ class UltronViewModel(
         } else emptyList()
         val customCommands = (commandsState.value as? UiStreamState.Success)?.data.orEmpty()
 
-        viewModelScope.launch {
-            if (currentPrefs.saveHistory) {
+        // Fire-and-forget Firestore history write so it NEVER adds latency to command execution or AI
+        if (currentPrefs.saveHistory) {
+            val isOffline = !effectiveAiOnline.value
+            viewModelScope.launch {
                 repository.addConversationMessage(
                     role = MessageRole.USER,
                     text = text,
                     actionType = ToolActionType.NONE,
-                    offlineSource = !effectiveAiOnline.value,
+                    offlineSource = isOffline,
                 )
             }
+        }
 
-            // Offline path
-            if (!effectiveAiOnline.value) {
-                val offlineCmd = offlineProcessor.process(text, customCommands, _activeAppContext.value)
-                if (offlineCmd != null) {
-                    handleResolvedCommand(text, offlineCmd, autoSpeak, currentPrefs.saveHistory)
-                } else {
-                    val offlineMsg = "දැනට Offline ආකාරයයි. Apps විවෘත කිරීම, YouTube/Maps සෙවීම, ෆ්ලෑෂ්ලයිට්, ශබ්දය, බැටරි සහ වේලාව වැනි මූලික විධාන ක්‍රියාත්මක කළ හැක."
-                    setAssistantReplyText(offlineMsg)
-                    setOrbState(OrbState.ERROR, offlineMsg)
-                    if (autoSpeak) voiceManager.speak(offlineMsg)
-                    if (currentPrefs.saveHistory) {
-                        repository.addConversationMessage(
-                            role = MessageRole.ASSISTANT,
-                            text = offlineMsg,
-                            actionType = ToolActionType.NONE,
-                            offlineSource = true,
-                        )
-                    }
-                }
-                return@launch
+        // Step 1: Multi-turn follow-up resolution (e.g., YouTube song / artist choice / cancel)
+        val followUpCmd = conversationState.resolveFollowUp(text)
+        if (followUpCmd != null) {
+            activeAiJob = viewModelScope.launch {
+                PerformanceTracker.recordLocalExecution(0L)
+                handleResolvedCommand(text, followUpCmd, autoSpeak, currentPrefs.saveHistory)
             }
+            return
+        }
 
-            // Online path: Gemini multi-step planner with active app context
+        // Step 2: Engine A – Fast Local Command Engine ALWAYS runs first (online OR offline!)
+        val localStartMs = System.currentTimeMillis()
+        val localCmd = offlineProcessor.process(text, customCommands, _activeAppContext.value)
+        if (localCmd != null) {
+            val localMs = System.currentTimeMillis() - localStartMs
+            PerformanceTracker.recordLocalExecution(localMs)
+            activeAiJob = viewModelScope.launch {
+                if (localCmd.intent == "YOUTUBE_ASK_SONG") {
+                    conversationState.setPendingTask(PendingConversationTask.WaitingForYouTubeSong())
+                }
+                handleResolvedCommand(text, localCmd, autoSpeak, currentPrefs.saveHistory)
+            }
+            return
+        }
+
+        // Step 3: If offline and Engine A had no match, respond honestly with supported local commands
+        if (!effectiveAiOnline.value) {
+            val offlineMsg = "දැනට Offline ආකාරයයි. Apps විවෘත කිරීම, YouTube/Maps සෙවීම, ෆ්ලෑෂ්ලයිට්, ශබ්දය, බැටරි, උපාංග තොරතුරු සහ වේලාව වැනි මූලික විධාන ක්‍රියාත්මක කළ හැක."
+            setAssistantReplyText(offlineMsg)
+            conversationState.transition(ConversationPhase.ERROR)
+            setOrbState(OrbState.ERROR, offlineMsg)
+            if (autoSpeak) globalVoice.speak(offlineMsg)
+            if (currentPrefs.saveHistory) {
+                viewModelScope.launch {
+                    repository.addConversationMessage(
+                        role = MessageRole.ASSISTANT,
+                        text = offlineMsg,
+                        actionType = ToolActionType.NONE,
+                        offlineSource = true,
+                    )
+                }
+            }
+            return
+        }
+
+        // Step 4: Engine B – Fast Gemini Streaming (gemini-3.5-flash-lite -> gemini-4-hydrogen fallback)
+        activeAiJob = viewModelScope.launch {
             val aiResult = aiEngine.processCommand(
                 userText = text,
                 history = sessionTurns,
@@ -419,6 +538,9 @@ class UltronViewModel(
                 memories = activeMemories,
                 customCommands = customCommands,
                 activeAppContext = _activeAppContext.value,
+                onPartialReply = { partial ->
+                    setAssistantReplyText(partial)
+                },
             )
 
             aiResult.fold(
@@ -432,15 +554,12 @@ class UltronViewModel(
                     handleResolvedCommand(text, toolCmd, autoSpeak, currentPrefs.saveHistory)
                 },
                 onFailure = { error ->
-                    val fallbackOffline = offlineProcessor.process(text, customCommands, _activeAppContext.value)
-                    if (fallbackOffline != null) {
-                        handleResolvedCommand(text, fallbackOffline, autoSpeak, currentPrefs.saveHistory)
-                    } else {
-                        val errMsg = error.message ?: "AI සේවාවට සම්බන්ධ වීමට නොහැකි වුණා."
-                        setAssistantReplyText(errMsg)
-                        setOrbState(OrbState.ERROR, errMsg)
-                        showBanner(errMsg, isError = true)
-                    }
+                    val errMsg = error.message ?: "AI සේවාවට සම්බන්ධ වීමට නොහැකි වුණා."
+                    setAssistantReplyText(errMsg)
+                    conversationState.transition(ConversationPhase.ERROR)
+                    setOrbState(OrbState.ERROR, errMsg)
+                    if (autoSpeak) globalVoice.speak(errMsg)
+                    showBanner(errMsg, isError = true)
                 }
             )
         }
@@ -452,113 +571,146 @@ class UltronViewModel(
         autoSpeak: Boolean,
         saveHistory: Boolean,
     ) {
-        // Update conversational app context when relevant
         if (toolCmd.contextApp.isNotBlank()) {
             _activeAppContext.value = toolCmd.contextApp
+            conversationState.setAppContext(toolCmd.contextApp)
         } else if (toolCmd.actionType == ToolActionType.OPEN_APP && toolCmd.target.isNotBlank()) {
             _activeAppContext.value = toolCmd.target.lowercase()
+            conversationState.setAppContext(toolCmd.target)
         }
 
-        // Handle cancellation action
         if (toolCmd.actionType == ToolActionType.CANCEL_TASK) {
             cancelActiveTask()
             return
         }
 
-        // Handle Voice Selection Center trigger
         if (toolCmd.actionType == ToolActionType.OPEN_VOICE_SETTINGS) {
             setAssistantReplyText(toolCmd.reply)
+            conversationState.transition(ConversationPhase.IDLE)
             setOrbState(OrbState.IDLE, "Voice Selection Center")
-            if (autoSpeak) voiceManager.speak(toolCmd.reply)
+            if (autoSpeak) globalVoice.speak(toolCmd.reply)
             _openVoiceCenterEvent.tryEmit(Unit)
             return
         }
 
-        // Clarification safety guard
         if (toolCmd.needsClarification || toolCmd.actionType == ToolActionType.CLARIFY) {
             setAssistantReplyText(toolCmd.reply)
-            setOrbState(OrbState.IDLE, "පැහැදිලි කිරීමක් අවශ්‍යයි")
-            if (autoSpeak) voiceManager.speak(toolCmd.reply)
-            return
-        }
-
-        // Sensitive action confirmation & disambiguation gate
-        val pending = commandManager.buildPendingConfirmationIfNeeded(toolCmd)
-        if (pending != null) {
-            _pendingConfirmation.value = pending
-            setAssistantReplyText(pending.descriptionSi)
-            setOrbState(OrbState.IDLE, "තහවුරු කිරීම අවශ්‍යයි")
-            if (autoSpeak) voiceManager.speak(toolCmd.reply)
+            conversationState.transition(ConversationPhase.WAITING_FOR_USER)
+            setOrbState(OrbState.IDLE, "ඔබගේ පිළිතුර බලාපොරොත්තුවෙන්...")
+            if (autoSpeak) globalVoice.speak(toolCmd.reply)
             if (saveHistory) {
-                repository.addConversationMessage(
-                    role = MessageRole.ASSISTANT,
-                    text = pending.descriptionSi,
-                    actionType = toolCmd.actionType,
-                    actionSummary = "Pending confirmation",
-                    offlineSource = toolCmd.offlineSource,
-                )
+                viewModelScope.launch {
+                    repository.addConversationMessage(
+                        role = MessageRole.ASSISTANT,
+                        text = toolCmd.reply,
+                        actionType = ToolActionType.CLARIFY,
+                        actionSummary = toolCmd.intent,
+                        offlineSource = toolCmd.offlineSource,
+                    )
+                }
             }
             return
         }
 
-        // Save memory if requested and memory enabled
+        val pending = commandManager.buildPendingConfirmationIfNeeded(toolCmd)
+        if (pending != null) {
+            _pendingConfirmation.value = pending
+            setAssistantReplyText(pending.descriptionSi)
+            conversationState.transition(ConversationPhase.WAITING_FOR_USER)
+            setOrbState(OrbState.IDLE, "තහවුරු කිරීම අවශ්‍යයි")
+            if (autoSpeak) globalVoice.speak(toolCmd.reply)
+            if (saveHistory) {
+                viewModelScope.launch {
+                    repository.addConversationMessage(
+                        role = MessageRole.ASSISTANT,
+                        text = pending.descriptionSi,
+                        actionType = toolCmd.actionType,
+                        actionSummary = "Pending confirmation",
+                        offlineSource = toolCmd.offlineSource,
+                    )
+                }
+            }
+            return
+        }
+
         if (toolCmd.actionType == ToolActionType.REMEMBER_FACT) {
             if (localPrefs.value.memoryEnabled && toolCmd.target.isNotBlank() && toolCmd.message.isNotBlank()) {
-                repository.addMemory(toolCmd.target, toolCmd.message, MemoryCategory.PREFERENCE)
+                viewModelScope.launch {
+                    repository.addMemory(toolCmd.target, toolCmd.message, MemoryCategory.PREFERENCE)
+                }
             }
         }
 
         val steps = toolCmd.effectiveActions()
         if (steps.isEmpty()) {
             setAssistantReplyText(toolCmd.reply)
+            conversationState.transition(ConversationPhase.IDLE)
             setOrbState(OrbState.IDLE, "සූදානම්")
-            if (autoSpeak) voiceManager.speak(toolCmd.reply)
+            if (autoSpeak) globalVoice.speak(toolCmd.reply)
             if (saveHistory) {
-                repository.addConversationMessage(
-                    role = MessageRole.ASSISTANT,
-                    text = toolCmd.reply,
-                    actionType = toolCmd.actionType,
-                    offlineSource = toolCmd.offlineSource,
-                )
+                viewModelScope.launch {
+                    repository.addConversationMessage(
+                        role = MessageRole.ASSISTANT,
+                        text = toolCmd.reply,
+                        actionType = toolCmd.actionType,
+                        offlineSource = toolCmd.offlineSource,
+                    )
+                }
             }
             return
         }
 
-        // Multi-step verified task execution
+        // Engine C – Verified Action Execution
+        conversationState.transition(ConversationPhase.EXECUTING)
         setOrbState(OrbState.EXECUTING, "ක්‍රියාත්මක වෙමින්...")
         val record = taskEngine.executePlan(commandText = commandText, plan = toolCmd)
 
-        if (steps.any { it.type == ToolActionType.TORCH_ON || it.type == ToolActionType.TORCH_OFF }) {
+        conversationState.transition(ConversationPhase.VERIFYING)
+        if (steps.any {
+                it.type == ToolActionType.TORCH_ON ||
+                    it.type == ToolActionType.TORCH_OFF ||
+                    it.type == ToolActionType.TORCH_TOGGLE
+            }
+        ) {
             _torchOn.value = phoneControl.isTorchOn()
         }
 
+        val lastVerify = record.steps.lastOrNull()?.verification
+        val onlyLaunchedApp = lastVerify == VerificationStatus.APPLICATION_LAUNCHED
         val finalText = when {
             record.overallState == TaskState.CANCELLED -> record.summarySi
             record.overallState == TaskState.FAILED -> record.summarySi
-            steps.any { it.type == ToolActionType.BATTERY_INFO || it.type == ToolActionType.DATE_TIME } ->
-                record.summarySi
+            onlyLaunchedApp -> "${record.summarySi} (${VerificationStatus.APPLICATION_LAUNCHED.labelSi})"
+            steps.any {
+                it.type == ToolActionType.BATTERY_INFO ||
+                    it.type == ToolActionType.DATE_TIME ||
+                    it.type == ToolActionType.DEVICE_INFO
+            } -> record.summarySi
             else -> record.summarySi.ifBlank { toolCmd.reply }
         }
 
         setAssistantReplyText(finalText)
-        setOrbState(
-            if (record.overallState == TaskState.FAILED) OrbState.ERROR else OrbState.IDLE,
-            finalText,
-        )
-        if (autoSpeak) voiceManager.speak(finalText)
         if (record.overallState == TaskState.FAILED) {
+            conversationState.transition(ConversationPhase.ERROR)
+            setOrbState(OrbState.ERROR, finalText)
             showBanner(finalText, isError = true)
+        } else {
+            conversationState.transition(ConversationPhase.IDLE)
+            setOrbState(OrbState.IDLE, finalText)
         }
+        if (autoSpeak) globalVoice.speak(finalText)
 
         if (saveHistory) {
-            val verifyLabel = record.steps.lastOrNull()?.verification?.labelSi ?: record.overallState.labelSi
-            repository.addConversationMessage(
-                role = MessageRole.ASSISTANT,
-                text = finalText,
-                actionType = toolCmd.actionType,
-                actionSummary = "${record.steps.size} step(s) • $verifyLabel",
-                offlineSource = toolCmd.offlineSource,
-            )
+            val verifyLabel = lastVerify?.labelSi ?: record.overallState.labelSi
+            viewModelScope.launch {
+                repository.addConversationMessage(
+                    role = MessageRole.ASSISTANT,
+                    text = finalText,
+                    actionType = toolCmd.actionType,
+                    actionSummary = "${record.steps.size} step(s) • $verifyLabel",
+                    offlineSource = toolCmd.offlineSource,
+                )
+            }
         }
     }
 
@@ -588,7 +740,7 @@ class UltronViewModel(
         val statusMsg = "${result.messageSi}\n[${result.verification.labelSi}]"
         setAssistantReplyText(result.messageSi)
         setOrbState(if (result.success) OrbState.IDLE else OrbState.ERROR, result.verification.labelSi)
-        voiceManager.speak(result.messageSi)
+        globalVoice.speak(result.messageSi)
         showBanner(statusMsg, isError = !result.success)
     }
 
@@ -597,7 +749,7 @@ class UltronViewModel(
         val msg = "හරි, එම ක්‍රියාව අවලංගු කළා."
         setAssistantReplyText(msg)
         setOrbState(OrbState.IDLE, "සූදානම්")
-        voiceManager.speak(msg)
+        globalVoice.speak(msg)
     }
 
     // Quick Dashboard Actions
@@ -716,7 +868,36 @@ class UltronViewModel(
                 )
             }
             profile?.let {
-                showBanner("${it.title} හඬ තෝරාගත්තා.")
+                showBanner("${it.title} (${it.geminiVoiceName}) හඬ ගෝලීයව තෝරාගත්තා.")
+            }
+        }
+    }
+
+    fun updateVoiceProviderMode(mode: VoiceProviderMode) {
+        viewModelScope.launch {
+            prefsStore.update { it.copy(voiceProviderMode = mode) }
+            showBanner("Voice Provider: ${mode.labelSi}")
+        }
+    }
+
+    fun updateVoiceAdvancedSettings(
+        voiceResponsesEnabled: Boolean? = null,
+        interruptSpeechEnabled: Boolean? = null,
+        wakeWordSoundEnabled: Boolean? = null,
+        preferredPronunciation: String? = null,
+        englishLocaleTag: String? = null,
+        autoLanguageDetect: Boolean? = null,
+    ) {
+        viewModelScope.launch {
+            prefsStore.update { current ->
+                current.copy(
+                    voiceResponsesEnabled = voiceResponsesEnabled ?: current.voiceResponsesEnabled,
+                    interruptSpeechEnabled = interruptSpeechEnabled ?: current.interruptSpeechEnabled,
+                    wakeWordSoundEnabled = wakeWordSoundEnabled ?: current.wakeWordSoundEnabled,
+                    preferredPronunciation = preferredPronunciation?.trim()?.take(32) ?: current.preferredPronunciation,
+                    englishLocaleTag = englishLocaleTag ?: current.englishLocaleTag,
+                    autoLanguageDetect = autoLanguageDetect ?: current.autoLanguageDetect,
+                )
             }
         }
     }
@@ -730,7 +911,7 @@ class UltronViewModel(
             prefsStore.update { current ->
                 current.copy(
                     autoLanguageDetect = autoLanguageDetect ?: current.autoLanguageDetect,
-                    recognitionRetries = (retries ?: current.recognitionRetries).coerceIn(0, 2),
+                    recognitionRetries = (retries ?: current.recognitionRetries).coerceIn(0, 3),
                     customVocabulary = customVocabulary ?: current.customVocabulary,
                 )
             }
@@ -840,7 +1021,9 @@ class UltronViewModel(
     }
 
     override fun onCleared() {
-        voiceManager.release()
+        // Only stop any active command listening session when UI VM clears.
+        // Never shut down the process-wide GlobalVoiceManager singleton.
+        recognition.cancel()
         super.onCleared()
     }
 }

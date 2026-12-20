@@ -39,7 +39,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -61,7 +60,6 @@ import com.example.firebase.UltronRepository
 import com.example.overlay.FloatingOrbService
 import com.example.permissions.PermissionManager
 import com.example.phonecontrol.PhoneControlManager
-import com.example.settings.UltronPreferencesDataStore
 import com.example.ui.UltronViewModel
 import com.example.ui.screens.AuthAndOnboardingScreen
 import com.example.ui.screens.CommandsScreen
@@ -72,6 +70,7 @@ import com.example.ui.screens.PermissionsScreen
 import com.example.ui.screens.SettingsHubScreen
 import com.example.ui.screens.SplashScreen
 import com.example.ui.screens.VoiceAssistantScreen
+import com.example.ui.screens.VoiceDiagnosticsScreen
 import com.example.ui.screens.VoiceSelectionScreen
 import com.example.ui.theme.UltronCrimson
 import com.example.ui.theme.UltronObsidian
@@ -79,7 +78,7 @@ import com.example.ui.theme.UltronTextMuted
 import com.example.ui.theme.UltronTextPrimary
 import com.example.ui.theme.UltronTheme
 import com.example.ui.theme.UltronVoid
-import com.example.voice.VoiceManager
+import com.example.voice.UltronVoiceSystem
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -94,6 +93,7 @@ object UltronRoutes {
     const val COMMANDS = "commands"
     const val PERMISSIONS = "permissions"
     const val VOICE_SELECTION = "voice_selection"
+    const val VOICE_DIAGNOSTICS = "voice_diagnostics"
 }
 
 private data class NavDestinationItem(
@@ -106,6 +106,7 @@ class MainActivity : ComponentActivity() {
 
     private var pendingVoiceLaunch = mutableStateOf(false)
     private var pendingVoiceCenterLaunch = mutableStateOf(false)
+    private var pendingDiagnosticsLaunch = mutableStateOf(false)
     private var pendingWakeCommand = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -113,6 +114,9 @@ class MainActivity : ComponentActivity() {
 
         // STEP 1: Mandatory Firebase App Check wiring BEFORE Compose UI / ViewModels
         configureAppCheck(this, intent)
+
+        // Ensure global voice singleton is initialized with application context early
+        UltronVoiceSystem.get(applicationContext)
 
         handleIncomingIntent(intent)
 
@@ -126,10 +130,12 @@ class MainActivity : ComponentActivity() {
                 UltronAppRoot(
                     startVoiceFlag = pendingVoiceLaunch.value,
                     openVoiceCenterFlag = pendingVoiceCenterLaunch.value,
+                    openDiagnosticsFlag = pendingDiagnosticsLaunch.value,
                     incomingWakeCommand = pendingWakeCommand.value,
                     onConsumeTrigger = {
                         pendingVoiceLaunch.value = false
                         pendingVoiceCenterLaunch.value = false
+                        pendingDiagnosticsLaunch.value = false
                         pendingWakeCommand.value = null
                     },
                 )
@@ -148,6 +154,9 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(FloatingOrbService.EXTRA_OPEN_VOICE_CENTER, false)) {
             pendingVoiceCenterLaunch.value = true
         }
+        if (intent.getBooleanExtra(FloatingOrbService.EXTRA_OPEN_DIAGNOSTICS, false)) {
+            pendingDiagnosticsLaunch.value = true
+        }
         if (intent.getBooleanExtra(FloatingOrbService.EXTRA_START_LISTENING, false) ||
             intent.getBooleanExtra(UltronForegroundService.EXTRA_WAKE_TRIGGERED, false)
         ) {
@@ -162,6 +171,7 @@ class MainActivity : ComponentActivity() {
 private fun UltronAppRoot(
     startVoiceFlag: Boolean,
     openVoiceCenterFlag: Boolean,
+    openDiagnosticsFlag: Boolean,
     incomingWakeCommand: String?,
     onConsumeTrigger: () -> Unit,
 ) {
@@ -188,6 +198,7 @@ private fun UltronAppRoot(
                     userId = uid,
                     startVoiceFlag = startVoiceFlag,
                     openVoiceCenterFlag = openVoiceCenterFlag,
+                    openDiagnosticsFlag = openDiagnosticsFlag,
                     incomingWakeCommand = incomingWakeCommand,
                     onConsumeTrigger = onConsumeTrigger,
                 )
@@ -201,6 +212,7 @@ private fun UltronAuthenticatedShell(
     userId: String,
     startVoiceFlag: Boolean,
     openVoiceCenterFlag: Boolean,
+    openDiagnosticsFlag: Boolean,
     incomingWakeCommand: String?,
     onConsumeTrigger: () -> Unit,
 ) {
@@ -213,17 +225,17 @@ private fun UltronAuthenticatedShell(
             initializer {
                 val phoneControl = PhoneControlManager(context)
                 val communication = CommunicationManager(context)
+                val voiceSystem = UltronVoiceSystem.get(context)
                 UltronViewModel(
                     appContext = context,
                     userId = userId,
                     repository = UltronRepository(FirebaseFirestore.getInstance(dbId)),
-                    prefsStore = UltronPreferencesDataStore(context),
+                    voiceSystem = voiceSystem,
                     aiEngine = UltronAiEngine(),
                     offlineProcessor = OfflineCommandProcessor(),
                     phoneControl = phoneControl,
                     communication = communication,
                     commandManager = UltronCommandManager(phoneControl, communication),
-                    voiceManager = VoiceManager(context),
                     permissionManager = PermissionManager(context),
                     compatibilityManager = CompatibilityManager(context),
                 )
@@ -244,18 +256,26 @@ private fun UltronAuthenticatedShell(
         }
     }
 
-    LaunchedEffect(startVoiceFlag, openVoiceCenterFlag, incomingWakeCommand) {
-        if (openVoiceCenterFlag) {
-            navController.navigate(UltronRoutes.VOICE_SELECTION) { launchSingleTop = true }
-            onConsumeTrigger()
-        } else if (startVoiceFlag) {
-            navController.navigate(UltronRoutes.VOICE) { launchSingleTop = true }
-            if (!incomingWakeCommand.isNullOrBlank()) {
-                viewModel.submitCommand(incomingWakeCommand, autoSpeak = true)
-            } else {
-                viewModel.startVoiceListening()
+    LaunchedEffect(startVoiceFlag, openVoiceCenterFlag, openDiagnosticsFlag, incomingWakeCommand) {
+        when {
+            openDiagnosticsFlag -> {
+                navController.navigate(UltronRoutes.VOICE_DIAGNOSTICS) { launchSingleTop = true }
+                onConsumeTrigger()
             }
-            onConsumeTrigger()
+            openVoiceCenterFlag -> {
+                navController.navigate(UltronRoutes.VOICE_SELECTION) { launchSingleTop = true }
+                onConsumeTrigger()
+            }
+            startVoiceFlag -> {
+                navController.navigate(UltronRoutes.VOICE) { launchSingleTop = true }
+                if (!incomingWakeCommand.isNullOrBlank()) {
+                    viewModel.submitCommand(incomingWakeCommand, autoSpeak = true)
+                } else {
+                    // Stage B: begin command recognition after wake-word greeting
+                    viewModel.startVoiceListening()
+                }
+                onConsumeTrigger()
+            }
         }
     }
 
@@ -385,6 +405,7 @@ private fun UltronAuthenticatedShell(
                                 onOpenCommands = { navController.navigate(UltronRoutes.COMMANDS) },
                                 onOpenPermissions = { navController.navigate(UltronRoutes.PERMISSIONS) },
                                 onOpenVoiceCenter = { navController.navigate(UltronRoutes.VOICE_SELECTION) },
+                                onOpenVoiceDiagnostics = { navController.navigate(UltronRoutes.VOICE_DIAGNOSTICS) },
                             )
                         }
                         composable(UltronRoutes.HISTORY) {
@@ -407,6 +428,13 @@ private fun UltronAuthenticatedShell(
                         }
                         composable(UltronRoutes.VOICE_SELECTION) {
                             VoiceSelectionScreen(
+                                viewModel = viewModel,
+                                onBack = { navController.popBackStack() },
+                                onOpenDiagnostics = { navController.navigate(UltronRoutes.VOICE_DIAGNOSTICS) },
+                            )
+                        }
+                        composable(UltronRoutes.VOICE_DIAGNOSTICS) {
+                            VoiceDiagnosticsScreen(
                                 viewModel = viewModel,
                                 onBack = { navController.popBackStack() },
                             )
