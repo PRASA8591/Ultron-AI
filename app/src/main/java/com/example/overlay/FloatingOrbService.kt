@@ -1,0 +1,449 @@
+package com.example.overlay
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.IBinder
+import android.provider.Settings
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.example.MainActivity
+import com.example.R
+import com.example.core.OrbState
+import com.example.core.UltronRuntimeBus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.sin
+
+class FloatingOrbService : Service() {
+
+    private var windowManager: WindowManager? = null
+    private var orbView: FloatingOrbView? = null
+    private var panelView: LinearLayout? = null
+    private var orbParams: WindowManager.LayoutParams? = null
+    private var panelParams: WindowManager.LayoutParams? = null
+    private var statusTextView: TextView? = null
+    private var panelVisible = false
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        createChannel()
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+
+        if (!Settings.canDrawOverlays(this)) {
+            stopSelf()
+            return
+        }
+
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        setupOrbOverlay()
+        observeRuntimeState()
+        UltronRuntimeBus.overlayRunning.value = true
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        return START_STICKY
+    }
+
+    private fun observeRuntimeState() {
+        scope.launch {
+            UltronRuntimeBus.orbState.collectLatest { state ->
+                orbView?.state = state
+            }
+        }
+        scope.launch {
+            UltronRuntimeBus.audioLevel.collectLatest { level ->
+                orbView?.audioLevel = level
+            }
+        }
+        scope.launch {
+            UltronRuntimeBus.lastStatusText.collectLatest { msg ->
+                statusTextView?.text = msg
+            }
+        }
+    }
+
+    private fun setupOrbOverlay() {
+        val density = resources.displayMetrics.density
+        val orbSizePx = (64 * density).toInt()
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val params = WindowManager.LayoutParams(
+            orbSizePx,
+            orbSizePx,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.END
+            x = (18 * density).toInt()
+            y = (220 * density).toInt()
+        }
+        orbParams = params
+
+        val view = FloatingOrbView(this)
+        var initX = 0
+        var initY = 0
+        var touchX = 0f
+        var touchY = 0f
+        var moved = false
+
+        view.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initX = params.x
+                    initY = params.y
+                    touchX = event.rawX
+                    touchY = event.rawY
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (touchX - event.rawX).toInt()
+                    val dy = (event.rawY - touchY).toInt()
+                    if (abs(dx) > 10 || abs(dy) > 10) moved = true
+                    params.x = (initX + dx).coerceAtLeast(0)
+                    params.y = (initY + dy).coerceAtLeast((48 * density).toInt())
+                    try {
+                        windowManager?.updateViewLayout(view, params)
+                    } catch (_: Exception) {
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) togglePanel()
+                    true
+                }
+                else -> false
+            }
+        }
+        orbView = view
+        try {
+            windowManager?.addView(view, params)
+        } catch (_: Exception) {
+            stopSelf()
+        }
+    }
+
+    private fun togglePanel() {
+        if (panelVisible) hidePanel() else showPanel()
+    }
+
+    private fun showPanel() {
+        if (panelVisible) return
+        val density = resources.displayMetrics.density
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val bg = GradientDrawable().apply {
+            setColor(Color.parseColor("#EE0E0E14"))
+            cornerRadius = 24f * density
+            setStroke((1.5f * density).toInt(), Color.parseColor("#AAFF2A3A"))
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = bg
+            val pad = (16 * density).toInt()
+            setPadding(pad, pad, pad, pad)
+        }
+
+        val title = TextView(this).apply {
+            text = "ULTRON"
+            setTextColor(Color.parseColor("#FFFF2A3A"))
+            textSize = 15f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            letterSpacing = 0.2f
+        }
+        val status = TextView(this).apply {
+            text = UltronRuntimeBus.lastStatusText.value
+            setTextColor(Color.parseColor("#FFF0F0F5"))
+            textSize = 13f
+            setPadding(0, (6 * density).toInt(), 0, (12 * density).toInt())
+        }
+        statusTextView = status
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val listenBtn = Button(this).apply {
+            text = "සවන් දෙන්න"
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#FFFF2A3A"))
+                cornerRadius = 14f * density
+            }
+            setOnClickListener {
+                hidePanel()
+                UltronRuntimeBus.overlayCommandTrigger.tryEmit("LISTEN")
+                val open = Intent(this@FloatingOrbService, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra(EXTRA_START_LISTENING, true)
+                }
+                startActivity(open)
+            }
+        }
+
+        val openBtn = Button(this).apply {
+            text = "විවෘත කරන්න"
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#FF222230"))
+                cornerRadius = 14f * density
+            }
+            setOnClickListener {
+                hidePanel()
+                startActivity(
+                    Intent(this@FloatingOrbService, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                )
+            }
+        }
+
+        val closeBtn = Button(this).apply {
+            text = "✕"
+            setTextColor(Color.parseColor("#FFFFB3B9"))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#FF301418"))
+                cornerRadius = 14f * density
+            }
+            setOnClickListener {
+                stopSelf()
+            }
+        }
+
+        val spacer = (8 * density).toInt()
+        btnRow.addView(listenBtn, LinearLayout.LayoutParams(0, (48 * density).toInt(), 1.2f).apply { marginEnd = spacer })
+        btnRow.addView(openBtn, LinearLayout.LayoutParams(0, (48 * density).toInt(), 1.1f).apply { marginEnd = spacer })
+        btnRow.addView(closeBtn, LinearLayout.LayoutParams((48 * density).toInt(), (48 * density).toInt()))
+
+        container.addView(title)
+        container.addView(status)
+        container.addView(btnRow)
+
+        val p = WindowManager.LayoutParams(
+            (resources.displayMetrics.widthPixels * 0.88f).toInt(),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER
+        }
+        panelView = container
+        panelParams = p
+        try {
+            windowManager?.addView(container, p)
+            panelVisible = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hidePanel() {
+        panelView?.let {
+            try {
+                windowManager?.removeView(it)
+            } catch (_: Exception) {
+            }
+        }
+        panelView = null
+        panelVisible = false
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        hidePanel()
+        orbView?.let {
+            try {
+                windowManager?.removeView(it)
+            } catch (_: Exception) {
+            }
+        }
+        orbView = null
+        UltronRuntimeBus.overlayRunning.value = false
+        super.onDestroy()
+    }
+
+    private fun createChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                getString(R.string.notification_channel_orb),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = getString(R.string.notification_channel_orb_desc)
+            }
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val openPending = PendingIntent.getActivity(
+            this,
+            10,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val stopPending = PendingIntent.getService(
+            this,
+            11,
+            Intent(this, FloatingOrbService::class.java).apply { action = ACTION_STOP },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("ULTRON Floating Orb සක්‍රීයයි")
+            .setContentText("වෙනත් Apps මත කවය Tap කර විවෘත කරන්න")
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentIntent(openPending)
+            .setOngoing(true)
+            .addAction(0, getString(R.string.action_stop), stopPending)
+            .build()
+    }
+
+    companion object {
+        const val CHANNEL_ID = "ultron_orb_channel"
+        const val NOTIFICATION_ID = 4102
+        const val ACTION_STOP = "com.example.ultron.ORB_STOP"
+        const val EXTRA_START_LISTENING = "extra_start_listening"
+
+        fun start(context: Context) {
+            if (!Settings.canDrawOverlays(context)) return
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, FloatingOrbService::class.java)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.startService(
+                Intent(context, FloatingOrbService::class.java).apply { action = ACTION_STOP }
+            )
+        }
+    }
+}
+
+private class FloatingOrbView(context: Context) : View(context) {
+    var state: OrbState = OrbState.IDLE
+    var audioLevel: Float = 0f
+
+    private var phase = 0f
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 4f
+    }
+    private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val oval = RectF()
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val cx = width / 2f
+        val cy = height / 2f
+        val maxR = minOf(cx, cy) - 6f
+        phase += when (state) {
+            OrbState.THINKING -> 0.14f
+            OrbState.LISTENING -> 0.10f
+            OrbState.SPEAKING -> 0.12f
+            OrbState.ERROR -> 0.16f
+            OrbState.IDLE -> 0.04f
+        }
+
+        val pulse = ((sin(phase.toDouble()) + 1.0) / 2.0).toFloat()
+        val accentColor = when (state) {
+            OrbState.ERROR -> Color.parseColor("#FFFFB020")
+            OrbState.LISTENING -> Color.parseColor("#FFFF3B4B")
+            OrbState.THINKING -> Color.parseColor("#FFFF5566")
+            OrbState.SPEAKING -> Color.parseColor("#FFFF2A3A")
+            OrbState.IDLE -> Color.parseColor("#FFD92332")
+        }
+
+        // Dark metallic backing
+        corePaint.color = Color.parseColor("#E60B0B10")
+        canvas.drawCircle(cx, cy, maxR, corePaint)
+
+        // Outer glow ring
+        ringPaint.color = accentColor
+        ringPaint.alpha = (110 + (pulse * 120).toInt()).coerceIn(0, 255)
+        val reactiveR = maxR * (0.86f + if (state == OrbState.LISTENING) audioLevel * 0.12f else pulse * 0.08f)
+        canvas.drawCircle(cx, cy, reactiveR, ringPaint)
+
+        // Rotating arc for THINKING / active states
+        val arcR = maxR * 0.68f
+        oval.set(cx - arcR, cy - arcR, cx + arcR, cy + arcR)
+        ringPaint.strokeWidth = 5f
+        ringPaint.alpha = 230
+        val sweep = if (state == OrbState.THINKING) 110f else 75f
+        val startAngle = (phase * 57f) % 360f
+        canvas.drawArc(oval, startAngle, sweep, false, ringPaint)
+        canvas.drawArc(oval, startAngle + 180f, sweep, false, ringPaint)
+
+        // Glowing crimson core
+        corePaint.color = accentColor
+        corePaint.alpha = (170 + (pulse * 85).toInt()).coerceIn(0, 255)
+        val coreR = maxR * (0.34f + pulse * 0.08f)
+        canvas.drawCircle(cx, cy, coreR, corePaint)
+
+        // Bright center dot
+        corePaint.color = Color.parseColor("#FFFFD6D9")
+        corePaint.alpha = 235
+        canvas.drawCircle(cx, cy, coreR * 0.38f, corePaint)
+
+        postInvalidateOnAnimation()
+    }
+}

@@ -1,0 +1,405 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.example.core.OrbState
+import com.example.ui.UltronViewModel
+import com.example.ui.components.UltronCard
+import com.example.ui.components.UltronOrbCanvas
+import com.example.ui.components.UltronStatusPill
+import com.example.ui.theme.UltronAmber
+import com.example.ui.theme.UltronBorder
+import com.example.ui.theme.UltronBorderGlow
+import com.example.ui.theme.UltronCrimson
+import com.example.ui.theme.UltronEmerald
+import com.example.ui.theme.UltronSurface
+import com.example.ui.theme.UltronSurfaceElevated
+import com.example.ui.theme.UltronTextMuted
+import com.example.ui.theme.UltronTextPrimary
+import com.example.ui.theme.UltronTextSecondary
+import com.example.ui.theme.UltronVoid
+
+@Composable
+fun VoiceAssistantScreen(viewModel: UltronViewModel) {
+    val orbState by viewModel.orbState.collectAsState()
+    val audioLevel by viewModel.audioLevel.collectAsState()
+    val isListening by viewModel.isListening.collectAsState()
+    val isSpeaking by viewModel.isSpeaking.collectAsState()
+    val partialText by viewModel.partialTranscript.collectAsState()
+    val assistantReply by viewModel.assistantReply.collectAsState()
+    val lastPrompt by viewModel.lastUserPrompt.collectAsState()
+    val pendingConfirm by viewModel.pendingConfirmation.collectAsState()
+    val aiOnline by viewModel.effectiveAiOnline.collectAsState()
+    val voiceStatus by viewModel.voiceEngineStatus.collectAsState()
+
+    var inputText by remember { mutableStateOf("") }
+
+    val quickPrompts = remember {
+        listOf(
+            "YouTube විවෘත කරන්න",
+            "ෆ්ලෑෂ්ලයිට් දැල්වන්න",
+            "බැටරිය කීයද?",
+            "අද දිනය සහ වේලාව",
+            "අම්මට Call එකක් ගන්න",
+            "Wi-Fi settings විවෘත කරන්න",
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(UltronVoid)
+            .padding(horizontal = 16.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                UltronStatusPill(
+                    label = when (orbState) {
+                        OrbState.IDLE -> "IDLE • සූදානම්"
+                        OrbState.LISTENING -> "LISTENING • සවන් දෙනවා"
+                        OrbState.THINKING -> "THINKING • සිතමින්"
+                        OrbState.SPEAKING -> "SPEAKING • කතා කරමින්"
+                        OrbState.ERROR -> "ATTENTION"
+                    },
+                    activeColor = if (orbState == OrbState.ERROR) UltronAmber else UltronCrimson,
+                )
+                UltronStatusPill(
+                    label = if (aiOnline) "GEMINI AI" else "OFFLINE",
+                    activeColor = if (aiOnline) UltronEmerald else UltronAmber,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // Interactive glowing ULTRON Orb
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable {
+                        if (isListening || isSpeaking) viewModel.stopListeningOrSpeaking()
+                        else viewModel.startVoiceListening()
+                    }
+                    .testTag("voice_orb_button"),
+                contentAlignment = Alignment.Center,
+            ) {
+                UltronOrbCanvas(
+                    state = orbState,
+                    audioLevel = audioLevel,
+                    size = 220.dp,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = when {
+                    isListening && partialText.isNotBlank() -> "\"$partialText\""
+                    isListening -> "දැන් සිංහලෙන් හෝ English වලින් කතා කරන්න..."
+                    isSpeaking -> "නැවැත්වීමට Orb එක Tap කරන්න"
+                    else -> "කතා කිරීමට රතු Orb එක Tap කරන්න"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (isListening) UltronCrimson else UltronTextSecondary,
+                textAlign = TextAlign.Center,
+            )
+
+            if (!voiceStatus.sinhalaTtsSupported && voiceStatus.statusNoteSi.isNotBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    color = UltronAmber.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, UltronAmber.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = voiceStatus.statusNoteSi,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = UltronAmber,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // Last user utterance
+            if (lastPrompt.isNotBlank()) {
+                UltronCard(containerColor = UltronSurfaceElevated) {
+                    Text(
+                        text = "ඔබ:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = UltronTextMuted,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = lastPrompt,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = UltronTextPrimary,
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            // ULTRON Response Card
+            UltronCard(borderColor = UltronBorderGlow) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "ULTRON:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = UltronCrimson,
+                    )
+                    Row {
+                        IconButton(onClick = { viewModel.speakText(assistantReply) }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = "නැවත අසන්න",
+                                tint = UltronTextSecondary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        if (isSpeaking) {
+                            IconButton(onClick = { viewModel.stopListeningOrSpeaking() }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Stop,
+                                    contentDescription = "කතාව නවත්වන්න",
+                                    tint = UltronCrimson,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = assistantReply,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = UltronTextPrimary,
+                )
+            }
+
+            // Sensitive Action Confirmation Gate
+            AnimatedVisibility(visible = pendingConfirm != null) {
+                pendingConfirm?.let { confirm ->
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Surface(
+                        color = UltronAmber.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.5.dp, UltronAmber),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("confirmation_card"),
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Warning,
+                                    contentDescription = null,
+                                    tint = UltronAmber,
+                                )
+                                Text(
+                                    text = "තහවුරු කිරීම අවශ්‍යයි",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = UltronAmber,
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = confirm.descriptionSi,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = UltronTextPrimary,
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(
+                                    onClick = { viewModel.cancelPendingAction() },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("confirm_no_button"),
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("නැහැ")
+                                }
+                                Button(
+                                    onClick = { viewModel.confirmPendingAction() },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = UltronCrimson,
+                                        contentColor = Color.White,
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("confirm_yes_button"),
+                                ) {
+                                    Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("ඔව්, කරන්න")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Quick Sinhala Suggestions
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                quickPrompts.forEach { sample ->
+                    Surface(
+                        color = UltronSurface,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, UltronBorder),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { viewModel.submitCommand(sample, autoSpeak = true) },
+                    ) {
+                        Text(
+                            text = sample,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = UltronTextSecondary,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+
+        // Bottom Text + Mic Input Bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = inputText,
+                onValueChange = { inputText = it },
+                placeholder = {
+                    Text(
+                        "සිංහලෙන් හෝ English වලින් ලියන්න...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = UltronTextMuted,
+                    )
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = UltronCrimson,
+                    unfocusedBorderColor = UltronBorder,
+                    focusedContainerColor = UltronSurface,
+                    unfocusedContainerColor = UltronSurface,
+                    focusedTextColor = UltronTextPrimary,
+                    unfocusedTextColor = UltronTextPrimary,
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("assistant_command_input"),
+            )
+
+            Surface(
+                shape = CircleShape,
+                color = if (inputText.isNotBlank()) UltronCrimson else UltronSurfaceElevated,
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .clickable {
+                        if (inputText.isNotBlank()) {
+                            viewModel.submitCommand(inputText, autoSpeak = true)
+                            inputText = ""
+                        } else if (isListening) {
+                            viewModel.stopListeningOrSpeaking()
+                        } else {
+                            viewModel.startVoiceListening()
+                        }
+                    }
+                    .testTag("assistant_send_or_mic_button"),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = when {
+                            inputText.isNotBlank() -> Icons.AutoMirrored.Filled.Send
+                            isListening -> Icons.Filled.Stop
+                            else -> Icons.Filled.Mic
+                        },
+                        contentDescription = if (inputText.isNotBlank()) "යවන්න" else "කතා කරන්න",
+                        tint = if (inputText.isNotBlank() || isListening) Color.White else UltronCrimson,
+                    )
+                }
+            }
+        }
+    }
+}

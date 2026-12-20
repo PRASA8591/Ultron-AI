@@ -1,0 +1,6 @@
+{
+  "name": "ULTRON",
+  "description": "Sinhala-first universal Android personal AI assistant powered by Gemini with floating orb overlay, voice control, wake-word detection, and Android system actions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

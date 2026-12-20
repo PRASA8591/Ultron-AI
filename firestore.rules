@@ -1,0 +1,183 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Security Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidPastOrNowTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- Entity Validators ---
+    function isValidUserProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             data.preferredLanguage in ['SINHALA', 'ENGLISH', 'MIXED'] &&
+             data.responseStyle in ['CONCISE', 'FRIENDLY', 'FORMAL'] &&
+             data.wakeWordPhrase is string && data.wakeWordPhrase.size() >= 2 && data.wakeWordPhrase.size() <= 40 &&
+             data.memoryEnabled is bool &&
+             data.saveHistory is bool &&
+             isValidPastOrNowTimestamp(data.createdAt) &&
+             isValidPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidConversationMessage(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.role in ['USER', 'ASSISTANT', 'SYSTEM'] &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 4000 &&
+             data.actionType is string && data.actionType.size() >= 1 && data.actionType.size() <= 40 &&
+             (!('actionSummary' in data) || (data.actionSummary is string && data.actionSummary.size() <= 300)) &&
+             data.offlineSource is bool &&
+             isValidPastOrNowTimestamp(data.createdAt);
+    }
+
+    function isValidUltronMemory(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.memoryKey is string && data.memoryKey.size() >= 1 && data.memoryKey.size() <= 80 &&
+             data.memoryValue is string && data.memoryValue.size() >= 1 && data.memoryValue.size() <= 500 &&
+             data.category in ['PREFERENCE', 'HABIT', 'CONTACT', 'GENERAL'] &&
+             isValidPastOrNowTimestamp(data.createdAt) &&
+             isValidPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidCustomCommand(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.triggerPhrase is string && data.triggerPhrase.size() >= 1 && data.triggerPhrase.size() <= 120 &&
+             data.actionType is string && data.actionType.size() >= 1 && data.actionType.size() <= 40 &&
+             data.target is string && data.target.size() <= 200 &&
+             (!('payloadText' in data) || (data.payloadText is string && data.payloadText.size() <= 500)) &&
+             data.enabled is bool &&
+             isValidPastOrNowTimestamp(data.createdAt) &&
+             isValidPastOrNowTimestamp(data.updatedAt);
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'preferredLanguage', 'responseStyle',
+                         'wakeWordPhrase', 'memoryEnabled', 'saveHistory', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'photoUrl', 'preferredLanguage', 'responseStyle',
+                         'wakeWordPhrase', 'memoryEnabled', 'saveHistory', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'photoUrl', 'preferredLanguage', 'responseStyle',
+                         'wakeWordPhrase', 'memoryEnabled', 'saveHistory', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Conversation History Subcollection
+      match /conversations/{messageId} {
+        allow get: if isOwner(userId) && isValidId(messageId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(messageId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'role', 'text', 'actionType', 'offlineSource', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'role', 'text', 'actionType', 'actionSummary', 'offlineSource', 'createdAt'
+                         ]) &&
+                         isValidConversationMessage(incoming(), userId);
+
+        allow update: if false;
+
+        allow delete: if isOwner(userId) && isValidId(messageId);
+      }
+
+      // ULTRON Personal Memory Subcollection
+      match /memories/{memoryId} {
+        allow get: if isOwner(userId) && isValidId(memoryId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(memoryId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'memoryKey', 'memoryValue', 'category', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'memoryKey', 'memoryValue', 'category', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidUltronMemory(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(memoryId) &&
+                         isValidUltronMemory(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'memoryKey', 'memoryValue', 'category', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(memoryId);
+      }
+
+      // Custom Voice Commands Subcollection
+      match /commands/{commandId} {
+        allow get: if isOwner(userId) && isValidId(commandId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(commandId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'triggerPhrase', 'actionType', 'target', 'enabled', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'triggerPhrase', 'actionType', 'target', 'payloadText', 'enabled', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidCustomCommand(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(commandId) &&
+                         isValidCustomCommand(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'triggerPhrase', 'actionType', 'target', 'payloadText', 'enabled', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(commandId);
+      }
+    }
+  }
+}

@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">ULTRON</string>
+    <string name="ultron_subtitle">පුද්ගලික AI සහායක</string>
+    <string name="notification_channel_assistant">ULTRON සහායක සේවාව</string>
+    <string name="notification_channel_assistant_desc">ULTRON පසුබිම් සේවාව සහ Wake-Word තත්ත්වය</string>
+    <string name="notification_channel_orb">ULTRON Floating Orb</string>
+    <string name="notification_channel_orb_desc">වෙනත් Apps මත පෙන්වන ULTRON කවය</string>
+    <string name="action_open">විවෘත කරන්න</string>
+    <string name="action_stop">නවත්වන්න</string>
+    <string name="action_pause">විරාමය</string>
+    <string name="action_resume">නැවත අරඹන්න</string>
+    <string name="action_listen">සවන් දෙන්න</string>
+    <string name="sign_in_google">Google ගිණුමෙන් පිවිසෙන්න</string>
+</resources>

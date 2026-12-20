@@ -1,0 +1,85 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated ULTRON user profile and assistant preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID owner" },
+        "displayName": { "type": "string", "description": "Display name (1-100 chars)" },
+        "photoUrl": { "type": "string", "description": "Optional avatar URL (<= 500 chars)" },
+        "preferredLanguage": { "type": "string", "enum": ["SINHALA", "ENGLISH", "MIXED"] },
+        "responseStyle": { "type": "string", "enum": ["CONCISE", "FRIENDLY", "FORMAL"] },
+        "wakeWordPhrase": { "type": "string", "description": "Configured wake phrase (2-40 chars)" },
+        "memoryEnabled": { "type": "boolean", "description": "Whether ULTRON personal memory is active" },
+        "saveHistory": { "type": "boolean", "description": "Whether conversations are persisted to Firestore" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "displayName", "preferredLanguage", "responseStyle", "wakeWordPhrase", "memoryEnabled", "saveHistory", "createdAt", "updatedAt"]
+    },
+    "ConversationMessage": {
+      "title": "ConversationMessage",
+      "description": "Single message in the user's ULTRON conversation history.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "role": { "type": "string", "enum": ["USER", "ASSISTANT", "SYSTEM"] },
+        "text": { "type": "string", "description": "Message text (1-4000 chars)" },
+        "actionType": { "type": "string", "description": "Tool action type executed" },
+        "actionSummary": { "type": "string", "description": "Optional human-readable action summary" },
+        "offlineSource": { "type": "boolean", "description": "True when processed locally offline" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "role", "text", "actionType", "offlineSource", "createdAt"]
+    },
+    "UltronMemory": {
+      "title": "UltronMemory",
+      "description": "User-approved personal preference or fact remembered by ULTRON.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "memoryKey": { "type": "string", "description": "Short label (1-80 chars)" },
+        "memoryValue": { "type": "string", "description": "Remembered value (1-500 chars)" },
+        "category": { "type": "string", "enum": ["PREFERENCE", "HABIT", "CONTACT", "GENERAL"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "memoryKey", "memoryValue", "category", "createdAt", "updatedAt"]
+    },
+    "CustomCommand": {
+      "title": "CustomCommand",
+      "description": "User-defined Sinhala/English voice shortcut mapped to a supported Android action.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "triggerPhrase": { "type": "string", "description": "Spoken/typed phrase (1-120 chars)" },
+        "actionType": { "type": "string", "description": "Supported Android tool action name" },
+        "target": { "type": "string", "description": "App name, settings key, contact, or search query" },
+        "payloadText": { "type": "string", "description": "Optional message body or extra text" },
+        "enabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "triggerPhrase", "actionType", "target", "enabled", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User-isolated ULTRON profile and preferences."
+    },
+    "/users/{userId}/conversations/{messageId}": {
+      "schema": { "$ref": "#/entities/ConversationMessage" },
+      "description": "User-isolated conversation history entries."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/UltronMemory" },
+      "description": "User-approved ULTRON personal memory records."
+    },
+    "/users/{userId}/commands/{commandId}": {
+      "schema": { "$ref": "#/entities/CustomCommand" },
+      "description": "User-defined custom assistant shortcuts."
+    }
+  }
+}
