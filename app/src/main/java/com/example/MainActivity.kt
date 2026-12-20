@@ -72,6 +72,7 @@ import com.example.ui.screens.PermissionsScreen
 import com.example.ui.screens.SettingsHubScreen
 import com.example.ui.screens.SplashScreen
 import com.example.ui.screens.VoiceAssistantScreen
+import com.example.ui.screens.VoiceSelectionScreen
 import com.example.ui.theme.UltronCrimson
 import com.example.ui.theme.UltronObsidian
 import com.example.ui.theme.UltronTextMuted
@@ -92,6 +93,7 @@ object UltronRoutes {
     const val HISTORY = "history"
     const val COMMANDS = "commands"
     const val PERMISSIONS = "permissions"
+    const val VOICE_SELECTION = "voice_selection"
 }
 
 private data class NavDestinationItem(
@@ -103,6 +105,7 @@ private data class NavDestinationItem(
 class MainActivity : ComponentActivity() {
 
     private var pendingVoiceLaunch = mutableStateOf(false)
+    private var pendingVoiceCenterLaunch = mutableStateOf(false)
     private var pendingWakeCommand = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -122,9 +125,11 @@ class MainActivity : ComponentActivity() {
             UltronTheme {
                 UltronAppRoot(
                     startVoiceFlag = pendingVoiceLaunch.value,
+                    openVoiceCenterFlag = pendingVoiceCenterLaunch.value,
                     incomingWakeCommand = pendingWakeCommand.value,
                     onConsumeTrigger = {
                         pendingVoiceLaunch.value = false
+                        pendingVoiceCenterLaunch.value = false
                         pendingWakeCommand.value = null
                     },
                 )
@@ -140,6 +145,9 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.getBooleanExtra(FloatingOrbService.EXTRA_OPEN_VOICE_CENTER, false)) {
+            pendingVoiceCenterLaunch.value = true
+        }
         if (intent.getBooleanExtra(FloatingOrbService.EXTRA_START_LISTENING, false) ||
             intent.getBooleanExtra(UltronForegroundService.EXTRA_WAKE_TRIGGERED, false)
         ) {
@@ -153,6 +161,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun UltronAppRoot(
     startVoiceFlag: Boolean,
+    openVoiceCenterFlag: Boolean,
     incomingWakeCommand: String?,
     onConsumeTrigger: () -> Unit,
 ) {
@@ -178,6 +187,7 @@ private fun UltronAppRoot(
                 UltronAuthenticatedShell(
                     userId = uid,
                     startVoiceFlag = startVoiceFlag,
+                    openVoiceCenterFlag = openVoiceCenterFlag,
                     incomingWakeCommand = incomingWakeCommand,
                     onConsumeTrigger = onConsumeTrigger,
                 )
@@ -190,6 +200,7 @@ private fun UltronAppRoot(
 private fun UltronAuthenticatedShell(
     userId: String,
     startVoiceFlag: Boolean,
+    openVoiceCenterFlag: Boolean,
     incomingWakeCommand: String?,
     onConsumeTrigger: () -> Unit,
 ) {
@@ -233,8 +244,11 @@ private fun UltronAuthenticatedShell(
         }
     }
 
-    LaunchedEffect(startVoiceFlag, incomingWakeCommand) {
-        if (startVoiceFlag) {
+    LaunchedEffect(startVoiceFlag, openVoiceCenterFlag, incomingWakeCommand) {
+        if (openVoiceCenterFlag) {
+            navController.navigate(UltronRoutes.VOICE_SELECTION) { launchSingleTop = true }
+            onConsumeTrigger()
+        } else if (startVoiceFlag) {
             navController.navigate(UltronRoutes.VOICE) { launchSingleTop = true }
             if (!incomingWakeCommand.isNullOrBlank()) {
                 viewModel.submitCommand(incomingWakeCommand, autoSpeak = true)
@@ -242,6 +256,12 @@ private fun UltronAuthenticatedShell(
                 viewModel.startVoiceListening()
             }
             onConsumeTrigger()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.openVoiceCenterEvent.collect {
+            navController.navigate(UltronRoutes.VOICE_SELECTION) { launchSingleTop = true }
         }
     }
 
@@ -349,7 +369,10 @@ private fun UltronAuthenticatedShell(
                             )
                         }
                         composable(UltronRoutes.VOICE) {
-                            VoiceAssistantScreen(viewModel = viewModel)
+                            VoiceAssistantScreen(
+                                viewModel = viewModel,
+                                onOpenVoiceCenter = { navController.navigate(UltronRoutes.VOICE_SELECTION) },
+                            )
                         }
                         composable(UltronRoutes.MEMORY) {
                             MemoryScreen(viewModel = viewModel)
@@ -361,6 +384,7 @@ private fun UltronAuthenticatedShell(
                                 onOpenMemory = { navController.navigate(UltronRoutes.MEMORY) },
                                 onOpenCommands = { navController.navigate(UltronRoutes.COMMANDS) },
                                 onOpenPermissions = { navController.navigate(UltronRoutes.PERMISSIONS) },
+                                onOpenVoiceCenter = { navController.navigate(UltronRoutes.VOICE_SELECTION) },
                             )
                         }
                         composable(UltronRoutes.HISTORY) {
@@ -377,6 +401,12 @@ private fun UltronAuthenticatedShell(
                         }
                         composable(UltronRoutes.PERMISSIONS) {
                             PermissionsScreen(
+                                viewModel = viewModel,
+                                onBack = { navController.popBackStack() },
+                            )
+                        }
+                        composable(UltronRoutes.VOICE_SELECTION) {
+                            VoiceSelectionScreen(
                                 viewModel = viewModel,
                                 onBack = { navController.popBackStack() },
                             )

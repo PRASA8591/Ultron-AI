@@ -48,6 +48,9 @@ class FloatingOrbService : Service() {
     private var orbParams: WindowManager.LayoutParams? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var statusTextView: TextView? = null
+    private var previewTextView: TextView? = null
+    private var progressTextView: TextView? = null
+    private var cancelTaskBtn: Button? = null
     private var panelVisible = false
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -101,6 +104,23 @@ class FloatingOrbService : Service() {
         scope.launch {
             UltronRuntimeBus.lastStatusText.collectLatest { msg ->
                 statusTextView?.text = msg
+            }
+        }
+        scope.launch {
+            UltronRuntimeBus.lastPreviewText.collectLatest { preview ->
+                previewTextView?.text = preview
+                previewTextView?.visibility = if (preview.isBlank()) View.GONE else View.VISIBLE
+            }
+        }
+        scope.launch {
+            UltronRuntimeBus.taskProgressText.collectLatest { progress ->
+                progressTextView?.text = progress
+                progressTextView?.visibility = if (progress.isBlank()) View.GONE else View.VISIBLE
+            }
+        }
+        scope.launch {
+            UltronRuntimeBus.taskActive.collectLatest { active ->
+                cancelTaskBtn?.visibility = if (active) View.VISIBLE else View.GONE
             }
         }
     }
@@ -211,9 +231,29 @@ class FloatingOrbService : Service() {
             text = UltronRuntimeBus.lastStatusText.value
             setTextColor(Color.parseColor("#FFF0F0F5"))
             textSize = 13f
-            setPadding(0, (6 * density).toInt(), 0, (12 * density).toInt())
+            setPadding(0, (6 * density).toInt(), 0, (4 * density).toInt())
         }
         statusTextView = status
+
+        val preview = TextView(this).apply {
+            text = UltronRuntimeBus.lastPreviewText.value
+            setTextColor(Color.parseColor("#FFC4C4D0"))
+            textSize = 12f
+            maxLines = 2
+            visibility = if (text.isBlank()) View.GONE else View.VISIBLE
+            setPadding(0, (2 * density).toInt(), 0, (6 * density).toInt())
+        }
+        previewTextView = preview
+
+        val progress = TextView(this).apply {
+            text = UltronRuntimeBus.taskProgressText.value
+            setTextColor(Color.parseColor("#FF00D4C8"))
+            textSize = 12f
+            maxLines = 2
+            visibility = if (text.isBlank()) View.GONE else View.VISIBLE
+            setPadding(0, (2 * density).toInt(), 0, (10 * density).toInt())
+        }
+        progressTextView = progress
 
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -239,7 +279,7 @@ class FloatingOrbService : Service() {
         }
 
         val openBtn = Button(this).apply {
-            text = "විවෘත කරන්න"
+            text = "විවෘත"
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#FF222230"))
@@ -267,13 +307,57 @@ class FloatingOrbService : Service() {
         }
 
         val spacer = (8 * density).toInt()
-        btnRow.addView(listenBtn, LinearLayout.LayoutParams(0, (48 * density).toInt(), 1.2f).apply { marginEnd = spacer })
-        btnRow.addView(openBtn, LinearLayout.LayoutParams(0, (48 * density).toInt(), 1.1f).apply { marginEnd = spacer })
+        btnRow.addView(listenBtn, LinearLayout.LayoutParams(0, (48 * density).toInt(), 1.25f).apply { marginEnd = spacer })
+        btnRow.addView(openBtn, LinearLayout.LayoutParams(0, (48 * density).toInt(), 1.0f).apply { marginEnd = spacer })
         btnRow.addView(closeBtn, LinearLayout.LayoutParams((48 * density).toInt(), (48 * density).toInt()))
+
+        val secondaryRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, (8 * density).toInt(), 0, 0)
+        }
+
+        val voiceBtn = Button(this).apply {
+            text = "හඬ තෝරන්න"
+            setTextColor(Color.parseColor("#FFE8E8F0"))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#FF1B1B26"))
+                cornerRadius = 12f * density
+            }
+            setOnClickListener {
+                hidePanel()
+                UltronRuntimeBus.openVoiceCenterTrigger.tryEmit(Unit)
+                val open = Intent(this@FloatingOrbService, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra(EXTRA_OPEN_VOICE_CENTER, true)
+                }
+                startActivity(open)
+            }
+        }
+
+        val cancelBtn = Button(this).apply {
+            text = "නවත්වන්න"
+            setTextColor(Color.parseColor("#FFFFB020"))
+            visibility = if (UltronRuntimeBus.taskActive.value) View.VISIBLE else View.GONE
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#FF2E210C"))
+                cornerRadius = 12f * density
+            }
+            setOnClickListener {
+                UltronRuntimeBus.cancelTaskTrigger.tryEmit(Unit)
+            }
+        }
+        cancelTaskBtn = cancelBtn
+
+        secondaryRow.addView(voiceBtn, LinearLayout.LayoutParams(0, (48 * density).toInt(), 1f).apply { marginEnd = spacer })
+        secondaryRow.addView(cancelBtn, LinearLayout.LayoutParams(0, (48 * density).toInt(), 1f))
 
         container.addView(title)
         container.addView(status)
+        container.addView(preview)
+        container.addView(progress)
         container.addView(btnRow)
+        container.addView(secondaryRow)
 
         val p = WindowManager.LayoutParams(
             (resources.displayMetrics.widthPixels * 0.88f).toInt(),
@@ -360,6 +444,7 @@ class FloatingOrbService : Service() {
         const val NOTIFICATION_ID = 4102
         const val ACTION_STOP = "com.example.ultron.ORB_STOP"
         const val EXTRA_START_LISTENING = "extra_start_listening"
+        const val EXTRA_OPEN_VOICE_CENTER = "extra_open_voice_center"
 
         fun start(context: Context) {
             if (!Settings.canDrawOverlays(context)) return
@@ -397,6 +482,7 @@ private class FloatingOrbView(context: Context) : View(context) {
         val cy = height / 2f
         val maxR = minOf(cx, cy) - 6f
         phase += when (state) {
+            OrbState.EXECUTING -> 0.18f
             OrbState.THINKING -> 0.14f
             OrbState.LISTENING -> 0.10f
             OrbState.SPEAKING -> 0.12f
@@ -407,6 +493,7 @@ private class FloatingOrbView(context: Context) : View(context) {
         val pulse = ((sin(phase.toDouble()) + 1.0) / 2.0).toFloat()
         val accentColor = when (state) {
             OrbState.ERROR -> Color.parseColor("#FFFFB020")
+            OrbState.EXECUTING -> Color.parseColor("#FF00D4C8")
             OrbState.LISTENING -> Color.parseColor("#FFFF3B4B")
             OrbState.THINKING -> Color.parseColor("#FFFF5566")
             OrbState.SPEAKING -> Color.parseColor("#FFFF2A3A")

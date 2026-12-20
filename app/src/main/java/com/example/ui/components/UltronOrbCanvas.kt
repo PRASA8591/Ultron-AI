@@ -44,6 +44,7 @@ fun UltronOrbCanvas(
         animationSpec = infiniteRepeatable(
             animation = tween(
                 durationMillis = when (state) {
+                    OrbState.EXECUTING -> 1600
                     OrbState.THINKING -> 2600
                     OrbState.LISTENING -> 5200
                     OrbState.SPEAKING -> 4200
@@ -62,7 +63,11 @@ fun UltronOrbCanvas(
         targetValue = 0f,
         animationSpec = infiniteRepeatable(
             animation = tween(
-                durationMillis = if (state == OrbState.THINKING) 1900 else 8500,
+                durationMillis = when (state) {
+                    OrbState.EXECUTING -> 1200
+                    OrbState.THINKING -> 1900
+                    else -> 8500
+                },
                 easing = LinearEasing,
             ),
             repeatMode = RepeatMode.Restart,
@@ -76,6 +81,7 @@ fun UltronOrbCanvas(
         animationSpec = infiniteRepeatable(
             animation = tween(
                 durationMillis = when (state) {
+                    OrbState.EXECUTING -> 520
                     OrbState.LISTENING -> 650
                     OrbState.SPEAKING -> 420
                     OrbState.THINKING -> 800
@@ -88,9 +94,21 @@ fun UltronOrbCanvas(
         label = "pulse",
     )
 
-    val accent = if (state == OrbState.ERROR) UltronAmber else UltronCrimson
-    val brightCore = if (state == OrbState.ERROR) Color(0xFFFFD177) else UltronCrimsonCore
-    val deepGlow = if (state == OrbState.ERROR) Color(0xFF6B3E00) else UltronCrimsonDeep
+    val accent = when (state) {
+        OrbState.ERROR -> UltronAmber
+        OrbState.EXECUTING -> Color(0xFF00D4C8)
+        else -> UltronCrimson
+    }
+    val brightCore = when (state) {
+        OrbState.ERROR -> Color(0xFFFFD177)
+        OrbState.EXECUTING -> Color(0xFF8CFFF7)
+        else -> UltronCrimsonCore
+    }
+    val deepGlow = when (state) {
+        OrbState.ERROR -> Color(0xFF6B3E00)
+        OrbState.EXECUTING -> Color(0xFF004F4A)
+        else -> UltronCrimsonDeep
+    }
 
     Canvas(modifier = modifier.size(size)) {
         val cx = this.size.width / 2f

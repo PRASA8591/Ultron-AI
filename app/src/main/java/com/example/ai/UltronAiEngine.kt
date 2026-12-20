@@ -2,6 +2,7 @@ package com.example.ai
 
 import android.util.Log
 import com.example.core.CustomCommand
+import com.example.core.PlannedAction
 import com.example.core.PreferredLanguage
 import com.example.core.ResponseStyle
 import com.example.core.ToolActionType
@@ -51,30 +52,61 @@ data class AiConversationTurn(
 
 class UltronAiEngine {
 
+    private val stepSchema = Schema.obj(
+        properties = mapOf(
+            "type" to Schema.enumeration(
+                values = ToolActionType.entries.map { it.name },
+                description = "Safe structured Android action type for this step."
+            ),
+            "target" to Schema.string(
+                description = "App name, contact name, settings category, URL, camera mode, or media control key."
+            ),
+            "query" to Schema.string(
+                description = "Search query or destination (e.g. Arijit Singh songs, Colombo Fort)."
+            ),
+            "message" to Schema.string(
+                description = "Message body for WhatsApp/SMS/Email, or memory value."
+            ),
+            "numericValue" to Schema.integer(
+                description = "Optional 0-100 percentage for volume or brightness.",
+                nullable = true,
+            ),
+        ),
+        optionalProperties = listOf("query", "message", "numericValue"),
+    )
+
     private val toolSchema = Schema.obj(
         properties = mapOf(
+            "intent" to Schema.string(
+                description = "Short snake_case intent identifier (e.g. youtube_play, call_contact, whatsapp_message, open_voice_settings, cancel_task, clarify)."
+            ),
             "reply" to Schema.string(
                 description = "Natural conversational response in the user's preferred language (default Sinhala)."
             ),
-            "action" to Schema.enumeration(
-                values = ToolActionType.entries.map { it.name },
-                description = "Structured safe Android tool action to invoke, or NONE for pure conversation."
+            "targetApp" to Schema.string(
+                description = "Primary target app context (youtube, whatsapp, chrome, maps, gmail, camera, or empty)."
             ),
-            "target" to Schema.string(
-                description = "App name, contact name, settings category (wifi, bluetooth, network, display, sound, battery, main), web search query, or memory key. Empty string if unused."
+            "query" to Schema.string(
+                description = "Primary search query or destination, if applicable."
+            ),
+            "contactName" to Schema.string(
+                description = "Contact name for calls/messages, if applicable."
             ),
             "message" to Schema.string(
-                description = "Prepared WhatsApp/SMS message text, or memory value to save. Empty string if unused."
+                description = "Message content for WhatsApp/SMS/Email or memory value."
             ),
-            "numericValue" to Schema.integer(
-                description = "Optional percentage 0-100 for VOLUME_SET or BRIGHTNESS_SET.",
-                nullable = true
+            "confidenceSufficient" to Schema.boolean(
+                description = "False if the user's request is ambiguous/unclear and you need to ask them to clarify instead of acting."
             ),
             "requiresConfirmation" to Schema.boolean(
-                description = "True for sensitive actions (CALL_CONTACT, WHATSAPP_MESSAGE, SMS_MESSAGE) or when confirmation is safer."
+                description = "True for sensitive actions (CALL_CONTACT, WHATSAPP_MESSAGE, SMS_MESSAGE, COMPOSE_EMAIL) or risky actions."
+            ),
+            "actions" to Schema.array(
+                items = stepSchema,
+                description = "Ordered list of 0 to 4 safe executable steps. Empty array for pure conversation or clarification."
             ),
         ),
-        optionalProperties = listOf("numericValue"),
+        optionalProperties = listOf("targetApp", "query", "contactName", "message"),
     )
 
     private fun buildConfig(level: ThinkingLevel) = generationConfig {
@@ -91,6 +123,7 @@ class UltronAiEngine {
         style: ResponseStyle,
         memories: List<UltronMemory>,
         customCommands: List<CustomCommand>,
+        activeAppContext: String,
     ): Content {
         val memoryBlock = if (memories.isEmpty()) {
             "None saved yet."
@@ -109,20 +142,32 @@ class UltronAiEngine {
             PreferredLanguage.ENGLISH -> "Respond in clear, natural English."
             PreferredLanguage.MIXED -> "Respond naturally in friendly Sinhala-English mixed phrasing."
         }
+        val contextLine = if (activeAppContext.isNotBlank()) {
+            "Active app context from previous turn: '$activeAppContext'. Interpret follow-up requests (like 'play Arijit Singh' or 'දැන් සින්දුවක් දාන්න') inside '$activeAppContext'."
+        } else {
+            "No active app context yet."
+        }
 
         val instructions = """
-            You are ULTRON, a calm, intelligent, futuristic native Android personal AI assistant built for Sri Lankan and global Android users.
-            Understand Sinhala, English, and Sinhala-English mixed commands naturally without requiring exact phrases.
+            You are ULTRON, a calm, intelligent, futuristic native Android personal AI assistant and multi-step action planner.
+            Understand Sinhala, English, and Sinhala-English mixed speech naturally without requiring exact phrasing.
             $langRule
             Style: ${style.promptHint}
+            $contextLine
 
-            SECURITY & TOOL CALLING RULES:
-            - Never emit code, shell commands, or bypass instructions.
-            - Never claim to unlock the lock screen or bypass Android security/PIN/biometrics.
-            - Choose ONLY one structured action from the allowed enum.
-            - For CALL_CONTACT, WHATSAPP_MESSAGE, and SMS_MESSAGE: ALWAYS set requiresConfirmation=true and ask/inform the user in Sinhala before sending/calling.
-            - For restricted toggles Android blocks (Wi-Fi/Bluetooth/Mobile Data toggles), use OPEN_SETTINGS with target 'wifi', 'bluetooth', or 'network' and explain clearly in Sinhala.
-            - For REMEMBER_FACT, put a short label in 'target' and the fact in 'message'.
+            ACTION PLANNING RULES:
+            - Never emit arbitrary shell commands, code, or security bypass instructions.
+            - Never claim to unlock lock screens, bypass PIN/biometrics, or bypass YouTube Premium/ads/WhatsApp security.
+            - Return 1-4 structured steps in `actions` when the user wants device actions completed.
+            - For YouTube songs/videos: prefer `[OPEN_APP(YouTube), YOUTUBE_SEARCH(query=...)]` or `YOUTUBE_PLAY(query=...)` so ULTRON navigates straight to the content instead of just the home screen.
+            - For Chrome/web searches: use `CHROME_SEARCH(query=...)` or `OPEN_URL(target=...)`.
+            - For Maps: use `MAPS_SEARCH(query=...)` or `MAPS_NAVIGATE(query=...)`.
+            - For Camera: use `OPEN_CAMERA(target='photo' or 'video')`.
+            - For changing ULTRON's voice: use `OPEN_VOICE_SETTINGS`.
+            - For stopping/cancelling active tasks ("මේක නවත්තන්න"): use `CANCEL_TASK`.
+            - For sensitive actions (`CALL_CONTACT`, `WHATSAPP_MESSAGE`, `SMS_MESSAGE`): ALWAYS set `requiresConfirmation = true`.
+            - If the command is unclear or ambiguous, set `confidenceSufficient = false`, leave `actions = []`, and ask a polite Sinhala clarifying question in `reply`.
+            - Remember facts using `REMEMBER_FACT` with `target` as label and `message` as value.
 
             User-approved Personal Memory:
             $memoryBlock
@@ -173,9 +218,16 @@ class UltronAiEngine {
         style: ResponseStyle,
         memories: List<UltronMemory>,
         customCommands: List<CustomCommand>,
+        activeAppContext: String = "",
     ): Result<UltronToolCommand> {
         return try {
-            val sysInstruction = buildSystemInstruction(language, style, memories, customCommands)
+            val sysInstruction = buildSystemInstruction(
+                language = language,
+                style = style,
+                memories = memories,
+                customCommands = customCommands,
+                activeAppContext = activeAppContext,
+            )
             val primary = Firebase.ai.generativeModel(
                 modelName = "gemini-4-hydrogen",
                 generationConfig = buildConfig(ThinkingLevel.LOW),
@@ -187,7 +239,7 @@ class UltronAiEngine {
                 systemInstruction = sysInstruction,
             )
 
-            val chatHistory = history.takeLast(8).map { turn ->
+            val chatHistory = history.takeLast(10).map { turn ->
                 content(if (turn.isUser) "user" else "model") { text(turn.text) }
             }
 
@@ -223,25 +275,66 @@ class UltronAiEngine {
 
     private fun parseToolCommand(rawJson: String): UltronToolCommand {
         val json = JSONObject(rawJson)
+        val intent = json.optString("intent", "general")
         val reply = json.optString("reply").ifBlank { "හරි, මම උදව් කරන්නම්." }
-        val actionRaw = json.optString("action", ToolActionType.NONE.name)
-        val actionType = ToolActionType.entries.firstOrNull { it.name == actionRaw }
-            ?: ToolActionType.NONE
-        val target = json.optString("target", "")
-        val message = json.optString("message", "")
-        val numValue = if (json.has("numericValue") && !json.isNull("numericValue")) {
-            json.optInt("numericValue")
-        } else null
-        val requiresConfirm = json.optBoolean("requiresConfirmation", false) || actionType.sensitive
+        val targetApp = json.optString("targetApp", "")
+        val topQuery = json.optString("query", "")
+        val contactName = json.optString("contactName", "")
+        val topMessage = json.optString("message", "")
+        val confidenceSufficient = json.optBoolean("confidenceSufficient", true)
+        val rawRequiresConfirm = json.optBoolean("requiresConfirmation", false)
+
+        val parsedSteps = mutableListOf<PlannedAction>()
+        val actionsArray = json.optJSONArray("actions")
+        if (actionsArray != null) {
+            for (i in 0 until actionsArray.length().coerceAtMost(4)) {
+                val obj = actionsArray.optJSONObject(i) ?: continue
+                val typeRaw = obj.optString("type", ToolActionType.NONE.name)
+                val stepType = ToolActionType.entries.firstOrNull { it.name == typeRaw } ?: continue
+                if (stepType == ToolActionType.NONE) continue
+                val stepTarget = obj.optString("target", "").ifBlank {
+                    when (stepType) {
+                        ToolActionType.CALL_CONTACT,
+                        ToolActionType.WHATSAPP_MESSAGE,
+                        ToolActionType.SMS_MESSAGE -> contactName
+                        else -> targetApp
+                    }
+                }
+                val stepQuery = obj.optString("query", "").ifBlank { topQuery }
+                val stepMessage = obj.optString("message", "").ifBlank { topMessage }
+                val stepNum = if (obj.has("numericValue") && !obj.isNull("numericValue")) {
+                    obj.optInt("numericValue")
+                } else null
+                parsedSteps.add(
+                    PlannedAction(
+                        type = stepType,
+                        target = stepTarget,
+                        query = stepQuery,
+                        message = stepMessage,
+                        numericValue = stepNum,
+                    )
+                )
+            }
+        }
+
+        val primaryStep = parsedSteps.firstOrNull()
+        val primaryType = primaryStep?.type ?: if (!confidenceSufficient) ToolActionType.CLARIFY else ToolActionType.NONE
+        val anySensitive = parsedSteps.any { it.type.sensitive } || primaryType.sensitive
+        val requiresConfirm = rawRequiresConfirm || anySensitive
 
         return UltronToolCommand(
+            intent = intent,
             reply = reply,
-            actionType = actionType,
-            target = target,
-            message = message,
-            numericValue = numValue,
+            actionType = primaryType,
+            target = primaryStep?.target?.ifBlank { contactName.ifBlank { targetApp } } ?: contactName.ifBlank { targetApp },
+            query = primaryStep?.query?.ifBlank { topQuery } ?: topQuery,
+            message = primaryStep?.message?.ifBlank { topMessage } ?: topMessage,
+            numericValue = primaryStep?.numericValue,
             requiresConfirmation = requiresConfirm,
             offlineSource = false,
+            actions = if (confidenceSufficient) parsedSteps else emptyList(),
+            needsClarification = !confidenceSufficient,
+            contextApp = targetApp.lowercase(),
         )
     }
 

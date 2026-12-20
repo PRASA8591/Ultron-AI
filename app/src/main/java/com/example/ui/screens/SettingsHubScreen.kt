@@ -18,12 +18,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AlertDialog
@@ -69,7 +71,6 @@ import com.example.ui.theme.UltronBorder
 import com.example.ui.theme.UltronCrimson
 import com.example.ui.theme.UltronCyan
 import com.example.ui.theme.UltronEmerald
-import com.example.ui.theme.UltronSurface
 import com.example.ui.theme.UltronSurfaceElevated
 import com.example.ui.theme.UltronTextMuted
 import com.example.ui.theme.UltronTextPrimary
@@ -85,6 +86,7 @@ fun SettingsHubScreen(
     onOpenMemory: () -> Unit,
     onOpenCommands: () -> Unit,
     onOpenPermissions: () -> Unit,
+    onOpenVoiceCenter: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -92,10 +94,13 @@ fun SettingsHubScreen(
 
     val prefs by viewModel.localPrefs.collectAsState()
     val voiceStatus by viewModel.voiceEngineStatus.collectAsState()
+    val activeVoiceLabel by viewModel.activeVoiceLabel.collectAsState()
+    val taskHistory by viewModel.taskHistory.collectAsState()
     val report = viewModel.compatibilityReport
     val user = Firebase.auth.currentUser
 
     var wakeInput by remember(prefs.wakeWordPhrase) { mutableStateOf(prefs.wakeWordPhrase) }
+    var customVocabInput by remember(prefs.customVocabulary) { mutableStateOf(prefs.customVocabulary) }
     var rate by remember(prefs.speechRate) { mutableFloatStateOf(prefs.speechRate) }
     var pitch by remember(prefs.speechPitch) { mutableFloatStateOf(prefs.speechPitch) }
     var showPrivacyResetDialog by remember { mutableStateOf(false) }
@@ -117,10 +122,84 @@ fun SettingsHubScreen(
             // Quick Navigation Modules
             item {
                 UltronCard {
+                    SettingsNavRow(
+                        icon = Icons.Filled.RecordVoiceOver,
+                        label = "Voice Selection Center ($activeVoiceLabel)",
+                        tint = UltronCrimson,
+                        onClick = onOpenVoiceCenter,
+                        testTag = "settings_voice_center_row",
+                    )
                     SettingsNavRow(Icons.Filled.History, "සංවාද ඉතිහාසය", UltronCyan, onOpenHistory)
                     SettingsNavRow(Icons.Filled.Psychology, "ULTRON මතකය (Memory)", UltronEmerald, onOpenMemory)
                     SettingsNavRow(Icons.Filled.Terminal, "Custom විධාන", UltronAmber, onOpenCommands)
                     SettingsNavRow(Icons.Filled.Security, "අවසර සහ උපාංග ගැළපුම", UltronCrimson, onOpenPermissions)
+                }
+            }
+
+            // Recognition Intelligence Settings
+            item {
+                UltronCard {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = UltronCyan)
+                        Text("හඬ හඳුනාගැනීමේ සැකසුම් (Recognition)", style = MaterialTheme.typography.titleMedium, color = UltronTextPrimary)
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SettingsToggleRow(
+                        title = "ස්වයංක්‍රීය භාෂා හඳුනාගැනීම (si-LK ↔ en-US)",
+                        subtitle = "හඬ හඳුනා නොගත් විට වෙනත් භාෂාවකින් නැවත උත්සාහ කරයි",
+                        checked = prefs.autoLanguageDetect,
+                        onCheckedChange = { viewModel.updateRecognitionSettings(autoLanguageDetect = it) },
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "නැවත උත්සාහ කිරීමේ වාර ගණන (Retries): ${prefs.recognitionRetries}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = UltronTextSecondary,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0, 1, 2).forEach { count ->
+                            val selected = prefs.recognitionRetries == count
+                            Surface(
+                                color = if (selected) UltronCyan.copy(alpha = 0.2f) else UltronSurfaceElevated,
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, if (selected) UltronCyan else UltronBorder),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { viewModel.updateRecognitionSettings(retries = count) },
+                            ) {
+                                Text(
+                                    text = "$count වාර",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (selected) UltronCyan else UltronTextSecondary,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = customVocabInput,
+                        onValueChange = { customVocabInput = it },
+                        label = { Text("Custom Vocabulary (කොමාවෙන් වෙන් කරන්න)") },
+                        placeholder = { Text("Arijit Singh, YouTube, Colombo...") },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = UltronCyan,
+                            unfocusedBorderColor = UltronBorder,
+                            focusedTextColor = UltronTextPrimary,
+                            unfocusedTextColor = UltronTextPrimary,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(
+                        onClick = { viewModel.updateRecognitionSettings(customVocabulary = customVocabInput) },
+                        colors = ButtonDefaults.buttonColors(containerColor = UltronCyan, contentColor = UltronVoid),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) {
+                        Text("Vocabulary සුරකින්න")
+                    }
                 }
             }
 
@@ -171,7 +250,7 @@ fun SettingsHubScreen(
                                     lang.labelSi,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (selected) UltronCrimson else UltronTextSecondary,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
                                 )
                             }
                         }
@@ -195,7 +274,7 @@ fun SettingsHubScreen(
                                     style.labelSi,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (selected) UltronCyan else UltronTextSecondary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
                                 )
                             }
                         }
@@ -217,7 +296,7 @@ fun SettingsHubScreen(
                 }
             }
 
-            // Voice & TTS Settings
+            // Voice & TTS Quick Tuning
             item {
                 UltronCard {
                     Text("හඬ සහ TTS සැකසුම්", style = MaterialTheme.typography.titleMedium, color = UltronTextPrimary)
@@ -245,12 +324,41 @@ fun SettingsHubScreen(
                         colors = SliderDefaults.colors(thumbColor = UltronCyan, activeTrackColor = UltronCyan),
                     )
                     OutlinedButton(
-                        onClick = { viewModel.speakText("ආයුබෝවන්! මම ULTRON. ඔබට අද උදව් කිරීමට සූදානම්.") },
+                        onClick = { viewModel.previewVoiceProfile(prefs.voiceProfile) },
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                     ) {
                         Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.size(6.dp))
-                        Text("හඬ පරීක්ෂා කරන්න (Test Voice)")
+                        Text("හඬ පරීක්ෂා කරන්න (Preview)")
+                    }
+                }
+            }
+
+            // Automation Hub: Supported Apps & Recent Multi-Step Tasks
+            item {
+                UltronCard {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.Apps, contentDescription = null, tint = UltronEmerald)
+                        Text("Automation Hub (සහාය දක්වන Apps)", style = MaterialTheme.typography.titleMedium, color = UltronTextPrimary)
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    viewModel.supportedApps.forEach { spec ->
+                        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                            Text(spec.displayName, style = MaterialTheme.typography.bodyMedium, color = UltronTextPrimary)
+                            Text(spec.capabilitiesSi, style = MaterialTheme.typography.bodySmall, color = UltronTextMuted)
+                        }
+                    }
+                    if (taskHistory.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text("මෑත කාර්ය ඉතිහාසය:", style = MaterialTheme.typography.labelMedium, color = UltronCyan)
+                        taskHistory.take(5).forEach { rec ->
+                            Text(
+                                text = "• ${rec.commandText} — ${rec.overallState.labelSi} (${rec.steps.size} step)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = UltronTextSecondary,
+                                modifier = Modifier.padding(vertical = 2.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -300,7 +408,7 @@ fun SettingsHubScreen(
                 UltronCard {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Filled.Info, contentDescription = null, tint = UltronCrimson)
-                        Text("About ULTRON • v1.0", style = MaterialTheme.typography.titleMedium, color = UltronTextPrimary)
+                        Text("About ULTRON • v2.0 Upgrade", style = MaterialTheme.typography.titleMedium, color = UltronTextPrimary)
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
@@ -353,12 +461,14 @@ private fun SettingsNavRow(
     label: String,
     tint: Color,
     onClick: () -> Unit,
+    testTag: String? = null,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
+            .let { if (testTag != null) it.testTag(testTag) else it }
             .padding(vertical = 12.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

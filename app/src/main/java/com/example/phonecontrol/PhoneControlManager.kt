@@ -9,6 +9,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.provider.Settings
+import com.example.core.VerificationStatus
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -18,10 +19,12 @@ data class ActionExecutionResult(
     val success: Boolean,
     val messageSi: String,
     val summary: String = messageSi,
+    val verification: VerificationStatus = if (success) VerificationStatus.TASK_COMPLETED else VerificationStatus.TASK_FAILED,
 )
 
 class PhoneControlManager(private val context: Context) {
 
+    val appRegistry = AppActionRegistry(context)
     private var torchEnabledState = false
     private val appAliases = mapOf(
         "youtube" to "com.google.android.youtube",
@@ -71,9 +74,18 @@ class PhoneControlManager(private val context: Context) {
                 return try {
                     launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     context.startActivity(launchIntent)
-                    ActionExecutionResult(true, "$rawTarget විවෘත කළා.", "App opened: $rawTarget")
+                    ActionExecutionResult(
+                        success = true,
+                        messageSi = "$rawTarget විවෘත කළා.",
+                        summary = "App opened: $rawTarget",
+                        verification = VerificationStatus.APPLICATION_LAUNCHED,
+                    )
                 } catch (e: Exception) {
-                    ActionExecutionResult(false, "$rawTarget විවෘත කිරීමට නොහැකි වුණා.")
+                    ActionExecutionResult(
+                        success = false,
+                        messageSi = "$rawTarget විවෘත කිරීමට නොහැකි වුණා.",
+                        verification = VerificationStatus.TASK_FAILED,
+                    )
                 }
             }
             if (aliasPkg == "com.whatsapp") {
@@ -81,13 +93,19 @@ class PhoneControlManager(private val context: Context) {
                 if (waBiz != null) {
                     waBiz.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     context.startActivity(waBiz)
-                    return ActionExecutionResult(true, "WhatsApp Business විවෘත කළා.")
+                    return ActionExecutionResult(
+                        success = true,
+                        messageSi = "WhatsApp Business විවෘත කළා.",
+                        summary = "App opened: WhatsApp Business",
+                        verification = VerificationStatus.APPLICATION_LAUNCHED,
+                    )
                 }
             }
             return ActionExecutionResult(
-                false,
-                "$rawTarget මෙම දුරකථනයේ Install කර නැහැ.",
-                "Not installed: $rawTarget"
+                success = false,
+                messageSi = "$rawTarget මෙම දුරකථනයේ Install කර නැහැ.",
+                summary = "Not installed: $rawTarget",
+                verification = VerificationStatus.TASK_FAILED,
             )
         }
 
@@ -105,15 +123,32 @@ class PhoneControlManager(private val context: Context) {
                     launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     context.startActivity(launch)
                     val appLabel = matched.loadLabel(pm).toString()
-                    ActionExecutionResult(true, "$appLabel විවෘත කළා.", "App opened: $appLabel")
+                    ActionExecutionResult(
+                        success = true,
+                        messageSi = "$appLabel විවෘත කළා.",
+                        summary = "App opened: $appLabel",
+                        verification = VerificationStatus.APPLICATION_LAUNCHED,
+                    )
                 } else {
-                    ActionExecutionResult(false, "$rawTarget විවෘත කිරීමට නොහැකි වුණා.")
+                    ActionExecutionResult(
+                        success = false,
+                        messageSi = "$rawTarget විවෘත කිරීමට නොහැකි වුණා.",
+                        verification = VerificationStatus.TASK_FAILED,
+                    )
                 }
             } else {
-                ActionExecutionResult(false, "'$rawTarget' නමැති App එක දුරකථනයේ සොයාගැනීමට නොහැකි වුණා.")
+                ActionExecutionResult(
+                    success = false,
+                    messageSi = "'$rawTarget' නමැති App එක දුරකථනයේ සොයාගැනීමට නොහැකි වුණා.",
+                    verification = VerificationStatus.TASK_FAILED,
+                )
             }
         } catch (e: Exception) {
-            ActionExecutionResult(false, "App එක සෙවීමේදී දෝෂයක් ඇතිවුණා.")
+            ActionExecutionResult(
+                success = false,
+                messageSi = "App එක සෙවීමේදී දෝෂයක් ඇතිවුණා.",
+                verification = VerificationStatus.TASK_FAILED,
+            )
         }
     }
 

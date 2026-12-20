@@ -1,12 +1,13 @@
 package com.example.core
 
+import android.media.AudioManager
 import com.example.communication.CommunicationManager
 import com.example.phonecontrol.ActionExecutionResult
 import com.example.phonecontrol.PhoneControlManager
 
 /**
  * Centralized safe command executor.
- * Gemini never executes arbitrary code or shell commands; it only returns typed ToolActionType commands.
+ * Gemini never executes arbitrary code or shell commands; it only returns typed ToolActionType steps.
  */
 class UltronCommandManager(
     private val phoneControl: PhoneControlManager,
@@ -16,90 +17,174 @@ class UltronCommandManager(
         if (!command.requiresConfirmation && !command.actionType.sensitive) return null
         return when (command.actionType) {
             ToolActionType.CALL_CONTACT -> {
-                val match = communication.findBestContact(command.target)
-                val name = match?.name ?: command.target.ifBlank { "හඳුනා නොගත්" }
-                val phone = match?.phoneNumber.orEmpty()
-                val note = if (phone.isNotEmpty()) {
-                    "$name ($phone) වෙත ඇමතුමක් ගන්නද?"
-                } else {
-                    "$name සඳහා දුරකථන අංකය සොයාගත නොහැකි වුණා. Dialer තිරය විවෘත කරන්නද?"
+                val matches = communication.findContacts(command.target)
+                val first = matches.firstOrNull()
+                val name = first?.name ?: command.target.ifBlank { "හඳුනා නොගත්" }
+                val phone = first?.phoneNumber.orEmpty()
+                val note = when {
+                    matches.size > 1 ->
+                        "'${command.target}' නමින් සම්බන්ධතා ${matches.size}ක් හමුවුණා. නිවැරදි කෙනා තෝරන්න."
+                    phone.isNotEmpty() ->
+                        "$name ($phone) වෙත ඇමතුමක් ගන්නද?"
+                    else ->
+                        "$name සඳහා දුරකථන අංකය සොයාගත නොහැකි වුණා. Dialer තිරය විවෘත කරන්නද?"
                 }
-                PendingConfirmation(command, name, phone, note)
+                PendingConfirmation(
+                    command = command,
+                    resolvedName = name,
+                    resolvedPhone = phone,
+                    descriptionSi = note,
+                    disambiguationOptions = if (matches.size > 1) matches else emptyList(),
+                )
             }
             ToolActionType.WHATSAPP_MESSAGE -> {
-                val match = communication.findBestContact(command.target)
-                val name = match?.name ?: command.target.ifBlank { "WhatsApp" }
-                val phone = match?.phoneNumber.orEmpty()
+                val matches = communication.findContacts(command.target)
+                val first = matches.firstOrNull()
+                val name = first?.name ?: command.target.ifBlank { "WhatsApp" }
+                val phone = first?.phoneNumber.orEmpty()
                 val body = command.message.ifBlank { "ආයුබෝවන්!" }
-                PendingConfirmation(
-                    command.copy(message = body),
-                    name,
-                    phone,
+                val note = if (matches.size > 1) {
+                    "'${command.target}' නමින් සම්බන්ධතා ${matches.size}ක් හමුවුණා. WhatsApp යැවීමට නිවැරදි කෙනා තෝරන්න."
+                } else {
                     "$name වෙත WhatsApp පණිවිඩය සූදානම් කරන්නද?\n\"$body\""
+                }
+                PendingConfirmation(
+                    command = command.copy(message = body),
+                    resolvedName = name,
+                    resolvedPhone = phone,
+                    descriptionSi = note,
+                    disambiguationOptions = if (matches.size > 1) matches else emptyList(),
                 )
             }
             ToolActionType.SMS_MESSAGE -> {
-                val match = communication.findBestContact(command.target)
-                val name = match?.name ?: command.target.ifBlank { "SMS" }
-                val phone = match?.phoneNumber.orEmpty()
+                val matches = communication.findContacts(command.target)
+                val first = matches.firstOrNull()
+                val name = first?.name ?: command.target.ifBlank { "SMS" }
+                val phone = first?.phoneNumber.orEmpty()
                 val body = command.message.ifBlank { "ආයුබෝවන්!" }
-                PendingConfirmation(
-                    command.copy(message = body),
-                    name,
-                    phone,
+                val note = if (matches.size > 1) {
+                    "'${command.target}' නමින් සම්බන්ධතා ${matches.size}ක් හමුවුණා. SMS යැවීමට නිවැරදි කෙනා තෝරන්න."
+                } else {
                     "$name වෙත SMS පණිවිඩය සූදානම් කරන්නද?\n\"$body\""
+                }
+                PendingConfirmation(
+                    command = command.copy(message = body),
+                    resolvedName = name,
+                    resolvedPhone = phone,
+                    descriptionSi = note,
+                    disambiguationOptions = if (matches.size > 1) matches else emptyList(),
                 )
             }
             else -> null
         }
     }
 
-    fun executeImmediate(command: UltronToolCommand): ActionExecutionResult {
-        return when (command.actionType) {
-            ToolActionType.NONE -> ActionExecutionResult(true, command.reply, "")
-            ToolActionType.OPEN_APP -> phoneControl.openApp(command.target)
+    fun executePlannedStep(action: PlannedAction): ActionExecutionResult {
+        val searchQuery = action.query.ifBlank { action.target.ifBlank { action.message } }
+        return when (action.type) {
+            ToolActionType.NONE, ToolActionType.CLARIFY -> ActionExecutionResult(
+                success = true,
+                messageSi = action.message.ifBlank { "සූදානම්." },
+                verification = VerificationStatus.TASK_COMPLETED,
+            )
+            ToolActionType.CANCEL_TASK -> ActionExecutionResult(
+                success = true,
+                messageSi = "කාර්යය අවලංගු කළා.",
+                verification = VerificationStatus.TASK_COMPLETED,
+            )
+            ToolActionType.OPEN_APP, ToolActionType.RUN_CUSTOM_COMMAND ->
+                phoneControl.openApp(action.target)
+            ToolActionType.YOUTUBE_SEARCH ->
+                phoneControl.appRegistry.youtubeSearch(searchQuery)
+            ToolActionType.YOUTUBE_PLAY ->
+                phoneControl.appRegistry.youtubePlay(searchQuery)
+            ToolActionType.SEARCH_CONTENT -> {
+                val targetLower = action.target.lowercase()
+                when {
+                    "youtube" in targetLower || "යූටියුබ්" in targetLower ->
+                        phoneControl.appRegistry.youtubeSearch(searchQuery)
+                    "map" in targetLower || "සිතියම්" in targetLower ->
+                        phoneControl.appRegistry.mapsSearch(searchQuery)
+                    "chrome" in targetLower || "ක්‍රෝම්" in targetLower ->
+                        phoneControl.appRegistry.chromeSearch(searchQuery)
+                    else -> phoneControl.webSearch(searchQuery)
+                }
+            }
+            ToolActionType.MEDIA_CONTROL ->
+                phoneControl.appRegistry.dispatchMediaControl(action.target.ifBlank { action.query })
+            ToolActionType.CHROME_SEARCH ->
+                phoneControl.appRegistry.chromeSearch(searchQuery)
+            ToolActionType.OPEN_URL ->
+                phoneControl.appRegistry.openUrl(action.target.ifBlank { action.query })
+            ToolActionType.MAPS_SEARCH ->
+                phoneControl.appRegistry.mapsSearch(searchQuery)
+            ToolActionType.MAPS_NAVIGATE ->
+                phoneControl.appRegistry.mapsNavigate(searchQuery)
+            ToolActionType.COMPOSE_EMAIL ->
+                phoneControl.appRegistry.composeEmail(action.target, action.message)
+            ToolActionType.OPEN_CAMERA ->
+                phoneControl.appRegistry.openCamera(action.target.ifBlank { action.query })
             ToolActionType.TORCH_ON -> phoneControl.setTorch(true)
             ToolActionType.TORCH_OFF -> phoneControl.setTorch(false)
-            ToolActionType.VOLUME_UP -> phoneControl.adjustVolume(android.media.AudioManager.ADJUST_RAISE)
-            ToolActionType.VOLUME_DOWN -> phoneControl.adjustVolume(android.media.AudioManager.ADJUST_LOWER)
-            ToolActionType.VOLUME_MUTE -> phoneControl.adjustVolume(android.media.AudioManager.ADJUST_MUTE)
-            ToolActionType.VOLUME_SET -> phoneControl.setVolumePercent(command.numericValue ?: 50)
-            ToolActionType.BRIGHTNESS_SET -> phoneControl.setBrightnessPercent(command.numericValue ?: 60)
+            ToolActionType.VOLUME_UP -> phoneControl.adjustVolume(AudioManager.ADJUST_RAISE)
+            ToolActionType.VOLUME_DOWN -> phoneControl.adjustVolume(AudioManager.ADJUST_LOWER)
+            ToolActionType.VOLUME_MUTE -> phoneControl.adjustVolume(AudioManager.ADJUST_MUTE)
+            ToolActionType.VOLUME_SET -> phoneControl.setVolumePercent(action.numericValue ?: 50)
+            ToolActionType.BRIGHTNESS_SET -> phoneControl.setBrightnessPercent(action.numericValue ?: 60)
             ToolActionType.BATTERY_INFO -> phoneControl.getBatteryInfo()
             ToolActionType.DATE_TIME -> phoneControl.getDateTimeInfo()
-            ToolActionType.OPEN_SETTINGS -> phoneControl.openSettings(command.target)
-            ToolActionType.WEB_SEARCH -> phoneControl.webSearch(command.target.ifBlank { command.message })
+            ToolActionType.OPEN_SETTINGS -> phoneControl.openSettings(action.target)
+            ToolActionType.OPEN_VOICE_SETTINGS -> ActionExecutionResult(
+                success = true,
+                messageSi = "Voice Selection Center විවෘත කරමින් පවතී.",
+                summary = "Open Voice Selection Center",
+                verification = VerificationStatus.TASK_COMPLETED,
+            )
+            ToolActionType.WEB_SEARCH -> phoneControl.webSearch(searchQuery)
             ToolActionType.REMEMBER_FACT -> ActionExecutionResult(
-                true,
-                command.reply,
-                "Memory saved: ${command.target}"
+                success = true,
+                messageSi = action.message.ifBlank { "මතකයේ සුරැකුවා." },
+                summary = "Memory saved: ${action.target}",
+                verification = VerificationStatus.TASK_COMPLETED,
             )
             ToolActionType.CALL_CONTACT -> {
-                val match = communication.findBestContact(command.target)
+                val match = communication.findBestContact(action.target)
                 communication.initiateCall(
                     phoneNumber = match?.phoneNumber.orEmpty(),
-                    displayName = match?.name ?: command.target,
-                    allowDirectCall = true
+                    displayName = match?.name ?: action.target,
+                    allowDirectCall = true,
                 )
             }
             ToolActionType.WHATSAPP_MESSAGE -> {
-                val match = communication.findBestContact(command.target)
+                val match = communication.findBestContact(action.target)
                 communication.prepareWhatsAppMessage(
                     phoneNumber = match?.phoneNumber.orEmpty(),
-                    message = command.message,
-                    displayName = match?.name ?: command.target
+                    message = action.message,
+                    displayName = match?.name ?: action.target,
                 )
             }
             ToolActionType.SMS_MESSAGE -> {
-                val match = communication.findBestContact(command.target)
+                val match = communication.findBestContact(action.target)
                 communication.prepareSmsMessage(
                     phoneNumber = match?.phoneNumber.orEmpty(),
-                    message = command.message,
-                    displayName = match?.name ?: command.target
+                    message = action.message,
+                    displayName = match?.name ?: action.target,
                 )
             }
-            ToolActionType.RUN_CUSTOM_COMMAND -> phoneControl.openApp(command.target)
         }
+    }
+
+    fun executeImmediate(command: UltronToolCommand): ActionExecutionResult {
+        val actions = command.effectiveActions()
+        if (actions.isEmpty()) {
+            return ActionExecutionResult(
+                success = true,
+                messageSi = command.reply,
+                summary = "",
+                verification = VerificationStatus.TASK_COMPLETED,
+            )
+        }
+        return executePlannedStep(actions.first())
     }
 
     fun executeConfirmed(pending: PendingConfirmation): ActionExecutionResult {
